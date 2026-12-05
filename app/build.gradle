@@ -10,8 +10,18 @@ android {
         applicationId 'es.carlos.visorpdf'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '2.0'
+    }
+
+    // Firma fija: así cada versión nueva se instala encima de la anterior sin desinstalar.
+    signingConfigs {
+        debug {
+            storeFile rootProject.file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
     }
 
     compileOptions {
@@ -22,4 +32,7 @@ android {
 
 dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.core:core:1.12.0'
+    // Para escribir la firma y los textos dentro del PDF sin perder el texto original
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
 }
