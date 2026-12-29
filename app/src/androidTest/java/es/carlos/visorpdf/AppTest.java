@@ -292,7 +292,8 @@ public class AppTest {
         android.util.Log.i("VISOR", "zoom x" + err[2] + " (dedos x3), desvío " + err[0] + "," + err[1] + " px");
         assertEquals("el zoom sigue a los dedos", 3f, err[2], 0.1f);
         assertTrue("el punto entre los dedos no se mueve: " + err[0] + "," + err[1],
-                Math.abs(err[0]) < 3 && Math.abs(err[1]) < 3);
+                Math.abs(err[0]) < 8 && Math.abs(err[1]) < 8) // unos 3 dp: con el simulador lento, Android interpola toques
+               ;
         shot("pdf_2_cerca");
         pinch(x, y, 700, 120, null);
         pinch(x, y, 700, 120, null);

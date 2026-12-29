@@ -205,8 +205,9 @@ final class TouchNav {
                 if (state == PINCH && ev.getPointerCount() >= 2) {
                     float d = dist(ev, 0, 1);
                     float mx = (ev.getX(0) + ev.getX(1)) / 2f, my = (ev.getY(0) + ev.getY(1)) / 2f;
+                    // primero el zoom: a tamaño ajustado, el tope lateral se comería el desplazamiento
+                    host.onZoom(d / pDist, pMidX, pMidY);
                     host.onPan(mx - pMidX, my - pMidY);
-                    host.onZoom(d / pDist, mx, my);
                     pDist = d;
                     pMidX = mx;
                     pMidY = my;
