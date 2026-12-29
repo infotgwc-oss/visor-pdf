@@ -105,7 +105,7 @@ public class AppTest {
         if (f != null) i.setData(Uri.fromFile(f));
         act = (MainActivity) in.startActivitySync(i);
         try {
-            for (int i = 0; f != null && i < 60 && num(act, "mode") == 0; i++) SystemClock.sleep(250);
+            for (int k = 0; f != null && k < 60 && num(act, "mode") == 0; k++) SystemClock.sleep(250);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
