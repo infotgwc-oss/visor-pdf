@@ -1,0 +1,70 @@
+
+es.carlos.visorpdf.AppTest:
+Error in a_pdf(es.carlos.visorpdf.AppTest):
+java.lang.AssertionError: No aparece: .*Deshacer.*
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.a_pdf(AppTest.java:298)
+.
+Error in c_excel(es.carlos.visorpdf.AppTest):
+java.lang.AssertionError: No aparece: ✔|✓
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.c_excel(AppTest.java:349)
+.
+Error in e_imagenes(es.carlos.visorpdf.AppTest):
+java.lang.AssertionError: No aparece: .*Deshacer.*
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.e_imagenes(AppTest.java:445)
+
+Error in f_eliminarFoto(es.carlos.visorpdf.AppTest):
+java.lang.AssertionError: No aparece: 🗑 Eliminar foto
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.f_eliminarFoto(AppTest.java:516)
+
+
+Time: 132.995
+There were 4 failures:
+1) a_pdf(es.carlos.visorpdf.AppTest)
+java.lang.AssertionError: No aparece: .*Deshacer.*
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.a_pdf(AppTest.java:298)
+2) c_excel(es.carlos.visorpdf.AppTest)
+java.lang.AssertionError: No aparece: ✔|✓
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.c_excel(AppTest.java:349)
+3) e_imagenes(es.carlos.visorpdf.AppTest)
+java.lang.AssertionError: No aparece: .*Deshacer.*
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.e_imagenes(AppTest.java:445)
+4) f_eliminarFoto(es.carlos.visorpdf.AppTest)
+java.lang.AssertionError: No aparece: 🗑 Eliminar foto
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertNotNull(Assert.java:713)
+	at es.carlos.visorpdf.AppTest.tapText(AppTest.java:140)
+	at es.carlos.visorpdf.AppTest.f_eliminarFoto(AppTest.java:516)
+
+FAILURES!!!
+Tests run: 6,  Failures: 4
+
+
