@@ -65,7 +65,7 @@ final class SheetView extends View implements TouchNav.Host {
         sx = sy = 0;
         ar = ac = er = ec = 0;
         layoutCells();
-        if (listener != null) listener.onSelect();
+        select(0, 0);
     }
 
     void release() {

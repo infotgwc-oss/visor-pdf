@@ -61,6 +61,7 @@ public class AppTest {
         ui = in.getUiAutomation();
         dev = UiDevice.getInstance(in);
         app = in.getTargetContext();
+        NumFmt.locale = new java.util.Locale("es", "ES");
         sh("mkdir -p /sdcard/Download/shots");
     }
 
@@ -137,7 +138,16 @@ public class AppTest {
             SystemClock.sleep(500);
             o = dev.findObject(By.text(Pattern.compile(regex, Pattern.DOTALL)));
         }
+        if (o == null) shot("fallo_" + SystemClock.uptimeMillis());
         assertNotNull("No aparece: " + regex, o);
+        o.click();
+        SystemClock.sleep(700);
+    }
+
+    private void tapDesc(String d) {
+        UiObject2 o = dev.wait(Until.findObject(By.desc(d)), 4000);
+        if (o == null) shot("fallo_" + SystemClock.uptimeMillis());
+        assertNotNull("No aparece: " + d, o);
         o.click();
         SystemClock.sleep(700);
     }
@@ -295,7 +305,7 @@ public class AppTest {
         drag(o[0] + 200, o[1] + 500, o[0] + 600, o[1] + 800);
         assertTrue(pane.hasAnnots());
         shot("pdf_5_dibujo");
-        tapText(".*Deshacer.*");
+        tapDesc("Deshacer");
         assertFalse(pane.hasAnnots());
     }
 
@@ -346,7 +356,6 @@ public class AppTest {
         tapText("Σ Suma");
         SystemClock.sleep(600);
         shot("excel_3_suma");
-        tapText("✔|✓");
         assertEquals(20.0, ((Number) d.value(0, row + 2, 1)).doubleValue(), 1e-9);
         assertTrue(pane.hasChanges());
         File out = new File(app.getFilesDir(), "guardado.xlsx");
@@ -442,9 +451,9 @@ public class AppTest {
         shot("img_5_barra");
         drag(cx - 200, cy - 100, cx + 200, cy + 60);
         assertTrue(pane.hasAnnots());
-        tapText(".*Deshacer.*");
+        tapDesc("Deshacer");
         assertFalse(pane.hasAnnots());
-        tapText(".*Rehacer.*");
+        tapDesc("Rehacer");
         assertTrue(pane.hasAnnots());
         shot("img_6_dibujo");
 

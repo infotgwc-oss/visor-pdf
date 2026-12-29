@@ -11,6 +11,10 @@ jobs:
   probar:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 29]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -32,19 +36,19 @@ jobs:
       - name: Probar en el emulador
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash pruebas/emulador.sh
-      - name: Dejar el APK y las capturas en la rama salida-pruebas
+      - name: Dejar el APK y las capturas en una rama de salida
         if: always()
         run: |
           cd salida
-          git init -q -b salida-pruebas
+          git init -q -b salida-pruebas-${{ matrix.api }}
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -qm "Resultado de las pruebas"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" salida-pruebas
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" salida-pruebas-${{ matrix.api }}

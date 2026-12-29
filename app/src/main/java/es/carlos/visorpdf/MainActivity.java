@@ -125,6 +125,7 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         topBar = top;
+        top.setBaselineAligned(false);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setBackgroundColor(C_BAR);
@@ -289,7 +290,7 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(14);
+        b.setTextSize(label.equals("−") || label.equals("+") ? 22 : 14);
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
@@ -488,14 +489,20 @@ public class MainActivity extends Activity {
         setActive(btnErase, tool == PdfPane.TOOL_ERASE);
         setActive(btnCrop, tool == PdfPane.TOOL_CROP);
 
+        // deshacer va lo primero, para que no quede escondido detrás de los colores
+        if (tool != PdfPane.TOOL_CROP) {
+            boolean brief = s != null || tool != PdfPane.TOOL_NONE;
+            if (pdfPane.canUndo()) undoBtn(brief ? "↩" : "↩ Deshacer", "Deshacer", v -> pdfPane.undo());
+            if (pdfPane.canRedo()) undoBtn(brief ? "↪" : "↪ Rehacer", "Rehacer", v -> pdfPane.redo());
+        }
         if (s != null) {
-            ctxBar.addView(barBtn("➖", new View.OnClickListener() {
+            ctxBar.addView(barBtn("−", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     pdfPane.scaleSelected(0.85f);
                 }
             }));
-            ctxBar.addView(barBtn("➕", new View.OnClickListener() {
+            ctxBar.addView(barBtn("+", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     pdfPane.scaleSelected(1.18f);
@@ -536,8 +543,8 @@ public class MainActivity extends Activity {
             tv.setPadding(dp(12), 0, dp(6), 0);
             ctxBar.addView(tv);
             if (tool == PdfPane.TOOL_INK || tool == PdfPane.TOOL_ERASE) {
-                ctxBar.addView(barBtn("➖", v -> pdfPane.penWider(0.7f)));
-                ctxBar.addView(barBtn("➕", v -> pdfPane.penWider(1.4f)));
+                ctxBar.addView(barBtn("−", v -> pdfPane.penWider(0.7f)));
+                ctxBar.addView(barBtn("+", v -> pdfPane.penWider(1.4f)));
             }
             if (tool == PdfPane.TOOL_INK) addDots();
             ctxBar.addView(barBtn("✔ Listo", new View.OnClickListener() {
@@ -551,16 +558,14 @@ public class MainActivity extends Activity {
             ctxScroll.setVisibility(View.VISIBLE);
             return;
         }
-        if (pdfPane.canUndo()) {
-            ctxBar.addView(barBtn("↩ Deshacer", new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    pdfPane.undo();
-                }
-            }));
-        }
-        if (pdfPane.canRedo()) ctxBar.addView(barBtn("↪ Rehacer", v -> pdfPane.redo()));
         ctxScroll.setVisibility(ctxBar.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void undoBtn(String label, String name, View.OnClickListener l) {
+        Button b = barBtn(label, l);
+        if (label.length() == 1) b.setTextSize(20);
+        b.setContentDescription(name);
+        ctxBar.addView(b);
     }
 
     private void addDots() {
