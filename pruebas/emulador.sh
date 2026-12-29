@@ -2,6 +2,7 @@
 # Prepara un móvil simulado con fotos en sus carpetas, pasa las pruebas y recoge las capturas.
 A=app/src/androidTest/assets
 adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell settings put global hide_error_dialogs 1
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put secure show_ime_with_hard_keyboard 1
