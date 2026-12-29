@@ -104,7 +104,12 @@ public class AppTest {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         if (f != null) i.setData(Uri.fromFile(f));
         act = (MainActivity) in.startActivitySync(i);
-        SystemClock.sleep(2500);
+        try {
+            for (int i = 0; f != null && i < 60 && num(act, "mode") == 0; i++) SystemClock.sleep(250);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        SystemClock.sleep(1500);
     }
 
     private static Object get(Object o, String field) throws Exception {
@@ -133,7 +138,7 @@ public class AppTest {
     private void tapText(String regex) {
         UiObject2 o = dev.wait(Until.findObject(By.text(Pattern.compile(regex, Pattern.DOTALL))), 4000);
         for (int i = 0; o == null && i < 5; i++) { // la barra de abajo se desliza
-            int y = dev.getDisplayHeight() - navH() - 70;
+            int y = barY();
             dev.swipe(dev.getDisplayWidth() * 4 / 5, y, dev.getDisplayWidth() / 4, y, 15);
             SystemClock.sleep(500);
             o = dev.findObject(By.text(Pattern.compile(regex, Pattern.DOTALL)));
@@ -152,9 +157,13 @@ public class AppTest {
         SystemClock.sleep(700);
     }
 
-    private int navH() {
-        int id = app.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
-        return id == 0 ? 0 : app.getResources().getDimensionPixelSize(id);
+    private int barY() {
+        try {
+            View b = (View) get(act, "bottomScroll");
+            return at(b)[1] + b.getHeight() / 2;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private void event(long t0, int action, float[]... p) {
@@ -466,7 +475,7 @@ public class AppTest {
 
         tapText("✂ Recortar");
         shot("img_9_recorte");
-        drag(cx - pane.getWidth() / 2f + 4, cy, cx - pane.getWidth() / 4f, cy);
+        drag(cx - pane.getWidth() * 0.45f, cy, cx - pane.getWidth() / 4f, cy);
         tapText("✂ Recortar así");
         SystemClock.sleep(1500);
         assertTrue("más estrecha: " + pane.getImage().getWidth() + " de " + first.getWidth(),

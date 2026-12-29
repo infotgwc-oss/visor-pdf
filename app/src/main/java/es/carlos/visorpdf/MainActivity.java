@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
         title.setTextColor(Color.WHITE);
         title.setTextSize(16);
         title.setSingleLine(true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         top.addView(title, new LinearLayout.LayoutParams(0, dp(52), 1f));
         Button btnOpen = barBtn("📂", new View.OnClickListener() {
@@ -1500,6 +1501,7 @@ public class MainActivity extends Activity {
                 if (s.trim().isEmpty()) return;
                 Annot a = new Annot(Annot.TEXT);
                 a.text = s;
+                if (mode == MODE_IMAGE) a.size = 0.07f;
                 a.color = pdfPane.getPenColor();
                 pdfPane.addCentered(a);
                 toast("Arrástralo hasta su sitio");
