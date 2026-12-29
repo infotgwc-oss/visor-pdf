@@ -53,6 +53,56 @@ final class Annot {
         this.type = type;
     }
 
+    Annot copy() {
+        Annot a = new Annot(type);
+        a.set(this);
+        return a;
+    }
+
+    /** Copia todos los datos de otro elemento del mismo tipo. */
+    void set(Annot o) {
+        page = o.page;
+        color = o.color;
+        text = o.text;
+        u = o.u;
+        v = o.v;
+        size = o.size;
+        ArrayList<float[]> np = new ArrayList<>();
+        for (float[] p : o.pts) np.add(p.clone());
+        pts.clear();
+        pts.addAll(np);
+        strokeW = o.strokeW;
+        l = o.l;
+        t = o.t;
+        r = o.r;
+        b = o.b;
+        highlight = o.highlight;
+        cu = o.cu;
+        cv = o.cv;
+        w = o.w;
+        bmp = o.bmp;
+        cross = o.cross;
+    }
+
+    /** ¿Pasa el dedo (radio en píxeles) por encima? En los trazos se mira la línea, no su recuadro. */
+    boolean touches(float x, float y, float radius, float W, float H) {
+        if (type != INK) {
+            RectF bb = bounds(W, H);
+            return x >= bb.left - radius && x <= bb.right + radius
+                    && y >= bb.top - radius && y <= bb.bottom + radius;
+        }
+        float lim = radius + strokeW * W / 2f;
+        for (int i = 0; i < pts.size(); i++) {
+            float[] q = pts.get(Math.max(0, i - 1)), p = pts.get(i);
+            float ax = q[0] * W, ay = q[1] * H, bx = p[0] * W, by = p[1] * H;
+            float dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+            float k = len == 0 ? 0 : clamp(((x - ax) * dx + (y - ay) * dy) / len, 0f, 1f);
+            float ex = ax + k * dx - x, ey = ay + k * dy - y;
+            if (ex * ex + ey * ey <= lim * lim) return true;
+        }
+        return false;
+    }
+
     // ------------------------------------------------------------------ geometría
 
     RectF bounds(float W, float H) {
@@ -191,6 +241,7 @@ final class Annot {
                     for (int i = 1; i < pts.size(); i++) {
                         path.lineTo(pts.get(i)[0] * W, pts.get(i)[1] * H);
                     }
+                    p.setStyle(Paint.Style.STROKE);
                     c.drawPath(path, p);
                 }
                 break;

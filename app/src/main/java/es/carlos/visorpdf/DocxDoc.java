@@ -61,10 +61,21 @@ final class DocxDoc {
     /** Tamaño de letra explícito, recordando los puntos exactos para no perder precisión. */
     static final class SizeSpan extends AbsoluteSizeSpan {
         final float pt;
+        float zoom = 1f; // solo para verlo más grande en pantalla
 
         SizeSpan(float pt) {
             super(Math.round(pt * DISP), true);
             this.pt = pt;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint p) {
+            p.setTextSize(getSize() * zoom * p.density);
+        }
+
+        @Override
+        public void updateMeasureState(android.text.TextPaint p) {
+            p.setTextSize(getSize() * zoom * p.density);
         }
     }
 
@@ -760,6 +771,11 @@ final class DocxDoc {
     }
 
     /** Escribe en el documento los párrafos modificados. */
+    boolean isDirty() {
+        for (Para p : allParas) if (p.dirty) return true;
+        return false;
+    }
+
     void commit() {
         for (Para p : allParas) {
             if (p.dirty && p.view != null) {

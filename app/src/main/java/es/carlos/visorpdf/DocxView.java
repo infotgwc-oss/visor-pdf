@@ -11,6 +11,7 @@ import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -34,10 +35,96 @@ final class DocxView extends ScrollView {
     private boolean editing;
     private DocxDoc doc;
 
+    // zoom con dos dedos: mientras se pellizca se estira la hoja; al soltar se recoloca el texto
+    private LinearLayout sheet;
+    private final List<TextView> prefixes = new ArrayList<>();
+    private float textScale = 1f, live = 1f, pinchDist, midY;
+    private boolean pinching;
+    private Runnable onTap;
+    private final android.view.GestureDetector taps;
+
     DocxView(Context c) {
         super(c);
         density = c.getResources().getDisplayMetrics().density;
         setBackgroundColor(Color.rgb(222, 222, 226));
+        taps = new android.view.GestureDetector(c, new android.view.GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (!editing && onTap != null) onTap.run();
+                return true;
+            }
+
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (!editing) rescale(textScale > 1.05f || textScale < 0.95f ? 1f : 1.5f, e.getY());
+                return true;
+            }
+        });
+    }
+
+    void setOnTap(Runnable r) {
+        onTap = r;
+    }
+
+    private static float dist(MotionEvent e) {
+        return Math.max(1f, (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1)));
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (sheet == null) return super.dispatchTouchEvent(ev);
+        int a = ev.getActionMasked();
+        if (a == MotionEvent.ACTION_POINTER_DOWN && ev.getPointerCount() == 2) {
+            MotionEvent stop = MotionEvent.obtain(ev);
+            stop.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(stop);
+            taps.onTouchEvent(stop);
+            stop.recycle();
+            pinching = true;
+            live = 1f;
+            pinchDist = dist(ev);
+            midY = (ev.getY(0) + ev.getY(1)) / 2f;
+            sheet.setPivotX((ev.getX(0) + ev.getX(1)) / 2f - sheet.getLeft());
+            sheet.setPivotY(midY + getScrollY() - sheet.getTop());
+            return true;
+        }
+        if (pinching) {
+            if (a == MotionEvent.ACTION_MOVE && ev.getPointerCount() >= 2) {
+                live = Math.max(0.6f / textScale, Math.min(3.5f / textScale, dist(ev) / pinchDist));
+                sheet.setScaleX(live);
+                sheet.setScaleY(live);
+            } else if (a == MotionEvent.ACTION_POINTER_UP || a == MotionEvent.ACTION_UP
+                    || a == MotionEvent.ACTION_CANCEL) {
+                if (live != 1f) rescale(textScale * live, midY);
+                live = 1f;
+                if (a != MotionEvent.ACTION_POINTER_UP) pinching = false;
+            }
+            return true;
+        }
+        taps.onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
+    }
+
+    /** Cambia el tamaño de la letra dejando a la vista lo que había a la altura y. */
+    private void rescale(float s, final float y) {
+        textScale = s;
+        final float at = (getScrollY() + y) / Math.max(1, sheet.getHeight());
+        sheet.setScaleX(1f);
+        sheet.setScaleY(1f);
+        for (ParaView v : views) {
+            v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, v.para.basePt * DocxDoc.DISP * s);
+            for (DocxDoc.SizeSpan q : v.getText().getSpans(0, v.length(), DocxDoc.SizeSpan.class)) q.zoom = s;
+        }
+        for (TextView t : prefixes) t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, (Float) t.getTag() * s);
+        final LinearLayout now = sheet;
+        now.addOnLayoutChangeListener(new OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                post(() -> scrollTo(0, Math.max(0, Math.round(at * now.getHeight() - y))));
+            }
+        });
+        now.requestLayout();
     }
 
     private int dp(float v) {
@@ -51,6 +138,9 @@ final class DocxView extends ScrollView {
     void load(DocxDoc d) {
         removeAllViews();
         views.clear();
+        prefixes.clear();
+        textScale = 1f;
+        pinching = false;
         focused = null;
         editing = false;
         doc = d;
@@ -62,6 +152,7 @@ final class DocxView extends ScrollView {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(8), dp(8), dp(8), dp(8));
         addView(col, lp);
+        sheet = col;
         build(col, d.blocks);
         scrollTo(0, 0);
     }
@@ -69,6 +160,8 @@ final class DocxView extends ScrollView {
     void release() {
         removeAllViews();
         views.clear();
+        prefixes.clear();
+        sheet = null;
         focused = null;
         doc = null;
     }
@@ -113,6 +206,8 @@ final class DocxView extends ScrollView {
             pre.setText(p.prefix);
             pre.setTextColor(Color.BLACK);
             pre.setTextSize(TypedValue.COMPLEX_UNIT_DIP, p.basePt * DocxDoc.DISP);
+            pre.setTag(p.basePt * DocxDoc.DISP);
+            prefixes.add(pre);
             pre.setMinWidth(dp(22));
             pre.setPadding(0, 2, dp(6), 2);
             row.addView(pre, new LinearLayout.LayoutParams(

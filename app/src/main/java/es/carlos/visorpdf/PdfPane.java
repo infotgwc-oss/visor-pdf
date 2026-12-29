@@ -4,43 +4,52 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.DashPathEffect;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.pdf.PdfRenderer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.util.LruCache;
+import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.TextView;
-
-import androidx.recyclerview.widget.LinearLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Visor de PDF con capa de anotaciones: firma, texto, dibujo, resaltado, tapar y marcas.
+ * Visor de páginas (un PDF o una imagen) con zoom continuo y capa de anotaciones:
+ * firma, texto, dibujo, resaltado, tapar, marcas, goma y recorte.
  */
 public class PdfPane extends FrameLayout {
 
-    static final int TOOL_NONE = 0, TOOL_INK = 1, TOOL_HIGHLIGHT = 2, TOOL_COVER = 3;
-    private static final int MAX_BITMAP_W = 2200;
+    static final int TOOL_NONE = 0, TOOL_INK = 1, TOOL_HIGHLIGHT = 2, TOOL_COVER = 3,
+            TOOL_ERASE = 4, TOOL_CROP = 5;
+
+    static final float MAX_SCALE = 10f;
+    private static final int MAX_IMAGE_UNDO = 4;
 
     interface Listener {
         void onPaneChanged();
+
+        /** Toque sobre la página mientras se lee (sin herramientas ni nada seleccionado). */
+        void onPaneTap();
     }
 
     /** Resultado de abrir un PDF (se hace fuera del hilo principal). */
@@ -74,54 +83,86 @@ public class PdfPane extends FrameLayout {
         return o;
     }
 
+    /** Un cambio que se puede deshacer y rehacer. */
+    private static final class Act {
+        final Runnable undo, redo;
+        final boolean heavy; // guarda una copia de la imagen
+
+        Act(Runnable undo, Runnable redo, boolean heavy) {
+            this.undo = undo;
+            this.redo = redo;
+            this.heavy = heavy;
+        }
+    }
+
+    /** Trozo de página dibujado con toda la nitidez para el zoom actual. */
+    private static final class Patch {
+        int page;
+        RectF area; // en fracciones de página
+        Bitmap bmp;
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
     private final Object lock = new Object();
 
     private PdfRenderer renderer;
     private ParcelFileDescriptor pfd;
+    private Bitmap image;          // modo imagen
+    private Bitmap imagePreview;   // copia reducida si la pantalla no admite la original
+    private ColorMatrix imageFilter;
 
-    private final RecyclerView list;
-    private final HorizontalScrollView hsv;
-    private final LinearLayoutManager lm;
+    private final PageCanvas canvasView;
+    private final TouchNav nav;
     private final TextView pageInd;
-    private Adapter adapter;
 
-    private float scale = 1f;
-    private float pendingFactor = 1f;
-    private int paneW;
-    private final ScaleGestureDetector sgd;
-
+    // geometría: a escala 1 la página mide baseW de ancho
     private float[] aspect = new float[0];
+    private float[] tops = new float[1];
+    private float baseW = 1f, totalH = 1f;
+    private float scale = 1f, offX, offY;
+    private final float gap;
+    private int viewW, viewH;
+
+    private final LruCache<Integer, Bitmap> cache;
+    private final Set<Integer> pending = new HashSet<>();
+    private volatile int visFirst, visLast;
+    private volatile int docToken;
+    private int patchToken;
+    private List<Patch> patches = new ArrayList<>();
+
     private final List<List<Annot>> annots = new ArrayList<>();
-    private final List<Annot> history = new ArrayList<>();
+    private final ArrayList<Act> history = new ArrayList<>();
+    private final ArrayList<Act> future = new ArrayList<>();
+    private Act savedAt;
+    private boolean lostSaved;
     private Annot selected;
     private int tool = TOOL_NONE;
     private int penColor = 0xFF111111;
+    private float penWidth = 0.004f;
     private Listener listener;
 
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint selPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF crop = new RectF();
+    private final float density;
 
     public PdfPane(Context ctx) {
         super(ctx);
+        density = getResources().getDisplayMetrics().density;
+        gap = 8 * density;
         setBackgroundColor(Color.rgb(40, 40, 44));
-        paneW = getResources().getDisplayMetrics().widthPixels;
 
-        selPaint.setStyle(Paint.Style.STROKE);
-        selPaint.setColor(Color.rgb(41, 121, 255));
-        selPaint.setStrokeWidth(4f);
-        selPaint.setPathEffect(new DashPathEffect(new float[]{18f, 10f}, 0f));
+        int mb = android.os.Build.VERSION.SDK_INT >= 26
+                ? 140 : (int) Math.min(100, Runtime.getRuntime().maxMemory() / 3 / 1048576);
+        cache = new LruCache<Integer, Bitmap>(mb * 1024) {
+            @Override
+            protected int sizeOf(Integer k, Bitmap b) {
+                return b.getByteCount() / 1024;
+            }
+        };
 
-        hsv = new HorizontalScrollView(ctx);
-        hsv.setFillViewport(false);
-        hsv.setHorizontalScrollBarEnabled(false);
-        list = new RecyclerView(ctx);
-        lm = new LinearLayoutManager(ctx);
-        list.setLayoutManager(lm);
-        list.setItemViewCacheSize(2);
-        hsv.addView(list, new ViewGroup.LayoutParams(paneW, ViewGroup.LayoutParams.MATCH_PARENT));
-        addView(hsv, new FrameLayout.LayoutParams(
+        canvasView = new PageCanvas(ctx);
+        nav = new TouchNav(canvasView, canvasView);
+        addView(canvasView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         pageInd = new TextView(ctx);
@@ -129,51 +170,12 @@ public class PdfPane extends FrameLayout {
         pageInd.setBackgroundColor(Color.argb(170, 0, 0, 0));
         pageInd.setPadding(28, 10, 28, 10);
         pageInd.setTextSize(13);
+        pageInd.setVisibility(View.GONE);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.BOTTOM | android.view.Gravity.END);
-        ip.setMargins(0, 0, 24, 36);
+                Gravity.BOTTOM | Gravity.START);
+        ip.setMargins(24, 0, 0, 36);
         addView(pageInd, ip);
-
-        list.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override
-            public void onScrolled(RecyclerView rv, int dx, int dy) {
-                updateIndicator();
-            }
-        });
-
-        sgd = new ScaleGestureDetector(ctx, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override
-            public boolean onScale(ScaleGestureDetector d) {
-                pendingFactor *= d.getScaleFactor();
-                return true;
-            }
-
-            @Override
-            public void onScaleEnd(ScaleGestureDetector d) {
-                float ns = Math.max(1f, Math.min(3f, scale * pendingFactor));
-                pendingFactor = 1f;
-                if (Math.abs(ns - scale) > 0.05f) {
-                    scale = ns;
-                    applyScale();
-                }
-            }
-        });
-    }
-
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        sgd.onTouchEvent(ev);
-        return super.dispatchTouchEvent(ev);
-    }
-
-    @Override
-    protected void onSizeChanged(int w, int h, int ow, int oh) {
-        super.onSizeChanged(w, h, ow, oh);
-        if (w > 0 && w != paneW) {
-            paneW = w;
-            if (adapter != null) applyScale();
-        }
     }
 
     // ------------------------------------------------------------------ abrir / cerrar
@@ -183,27 +185,38 @@ public class PdfPane extends FrameLayout {
     }
 
     void show(Opened o) {
-        closeRenderer();
+        reset();
         synchronized (lock) {
             pfd = o.pfd;
             renderer = o.renderer;
         }
         aspect = o.aspect;
-        annots.clear();
-        history.clear();
-        selected = null;
-        tool = TOOL_NONE;
-        for (int i = 0; i < aspect.length; i++) annots.add(new ArrayList<Annot>());
+        start();
+    }
+
+    void showImage(Bitmap b) {
+        reset();
+        image = b;
+        aspect = new float[]{(float) b.getHeight() / b.getWidth()};
+        penWidth = 0.008f;
+        start();
+    }
+
+    private void start() {
+        for (int i = 0; i < aspect.length; i++) annots.add(new ArrayList<>());
+        layoutPages();
         scale = 1f;
-        pendingFactor = 1f;
-        adapter = new Adapter(aspect.length);
-        list.setAdapter(adapter);
-        applyScale();
+        offX = offY = 0;
+        clampOffsets();
+        canvasView.invalidate();
         updateIndicator();
         fireChanged();
     }
 
-    private void closeRenderer() {
+    private void reset() {
+        docToken++;
+        patchToken++;
+        nav.cancelAll();
         synchronized (lock) {
             try {
                 if (renderer != null) renderer.close();
@@ -216,41 +229,360 @@ public class PdfPane extends FrameLayout {
             renderer = null;
             pfd = null;
         }
-    }
-
-    /** Vacía el visor (se usa al pasar a un documento de Word). */
-    void clear() {
-        closeRenderer();
-        adapter = null;
-        list.setAdapter(null);
+        image = null;
+        imagePreview = null;
+        imageFilter = null;
+        cache.evictAll();
+        pending.clear();
+        patches = new ArrayList<>();
+        aspect = new float[0];
         annots.clear();
         history.clear();
+        future.clear();
+        savedAt = null;
+        lostSaved = false;
         selected = null;
         tool = TOOL_NONE;
+        penWidth = 0.004f;
+    }
+
+    /** Vacía el visor (se usa al pasar a otro tipo de documento). */
+    void clear() {
+        reset();
         pageInd.setVisibility(View.GONE);
+        canvasView.invalidate();
     }
 
     void destroy() {
-        closeRenderer();
+        reset();
         ex.shutdownNow();
     }
 
-    private void applyScale() {
-        ViewGroup.LayoutParams lp = list.getLayoutParams();
-        lp.width = Math.round(paneW * scale);
-        list.setLayoutParams(lp);
-        if (adapter != null) adapter.notifyDataSetChanged();
+    // ------------------------------------------------------------------ geometría
+
+    private void layoutPages() {
+        int n = aspect.length;
+        baseW = Math.max(1, viewW);
+        if (image != null && viewH > 0) baseW = Math.max(1f, Math.min(viewW, viewH / aspect[0]));
+        tops = new float[n + 1];
+        float y = 0;
+        for (int i = 0; i < n; i++) {
+            tops[i] = y;
+            y += baseW * aspect[i] + (i < n - 1 ? gap : 0);
+        }
+        tops[n] = y;
+        totalH = Math.max(1f, y);
+    }
+
+    /** Lo más lejos que se puede alejar: varias páginas a la vez. */
+    private float minScale() {
+        if (image != null) return 0.5f;
+        if (aspect.length == 0 || viewH == 0) return 0.3f;
+        float whole = viewH / (baseW * aspect[0]);
+        return Math.min(0.3f, whole * 0.5f);
+    }
+
+    private void clampOffsets() {
+        float w = baseW * scale, h = totalH * scale;
+        offX = w <= viewW ? (viewW - w) / 2f : clamp(offX, viewW - w, 0);
+        offY = h <= viewH ? (viewH - h) / 2f : clamp(offY, viewH - h, 0);
+    }
+
+    private int pageAt(float screenY) {
+        float y = (screenY - offY) / scale;
+        int lo = 0, hi = aspect.length - 1;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (tops[mid] <= y) lo = mid;
+            else hi = mid - 1;
+        }
+        return Math.max(0, lo);
+    }
+
+    private float pageW() {
+        return baseW * scale;
+    }
+
+    private float pageH(int p) {
+        return baseW * aspect[p] * scale;
+    }
+
+    private float pageTop(int p) {
+        return offY + tops[p] * scale;
+    }
+
+    float getScale() {
+        return scale;
+    }
+
+    int currentPage() {
+        return aspect.length == 0 ? 0 : pageAt(viewH / 2f);
+    }
+
+    int pageCount() {
+        return aspect.length;
+    }
+
+    void goToPage(int p) {
+        if (p < 0 || p >= aspect.length) return;
+        nav.stop();
+        offY = -tops[p] * scale;
+        clampOffsets();
+        moved();
+        canvasView.onSettled();
+    }
+
+    void fitWidth() {
+        zoomTo(1f, viewW / 2f, viewH / 2f);
+    }
+
+    private void zoomTo(float s, float fx, float fy) {
+        nav.animateZoom(scale, clamp(s, minScale(), MAX_SCALE), fx, fy);
+    }
+
+    private void moved() {
+        canvasView.invalidate();
+        updateIndicator();
     }
 
     private void updateIndicator() {
-        if (adapter == null || adapter.getItemCount() == 0) {
+        if (aspect.length == 0) {
             pageInd.setVisibility(View.GONE);
             return;
         }
-        int first = lm.findFirstVisibleItemPosition();
-        if (first < 0) first = 0;
+        String z = Math.round(scale * 100) + " %";
+        if (image != null) {
+            pageInd.setVisibility(nav.isPinching() ? View.VISIBLE : View.GONE);
+            pageInd.setText(z);
+            return;
+        }
         pageInd.setVisibility(View.VISIBLE);
-        pageInd.setText("Pág. " + (first + 1) + " / " + adapter.getItemCount());
+        String t = "Pág. " + (currentPage() + 1) + " / " + aspect.length;
+        if (nav.isPinching()) t += "  ·  " + z;
+        if (!t.contentEquals(pageInd.getText())) pageInd.setText(t);
+    }
+
+    void setIndicatorClick(View.OnClickListener l) {
+        pageInd.setOnClickListener(l);
+    }
+
+    // ------------------------------------------------------------------ dibujar páginas
+
+    /** Dibuja una zona de la página como si esta midiera w x h píxeles. */
+    private Bitmap renderPdf(int page, int w, int h, Rect area) {
+        synchronized (lock) {
+            if (renderer == null) return null;
+            PdfRenderer.Page p = renderer.openPage(page);
+            try {
+                Bitmap b = Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888);
+                b.eraseColor(Color.WHITE);
+                Matrix m = new Matrix();
+                m.setScale((float) w / p.getWidth(), (float) h / p.getHeight());
+                m.postTranslate(-area.left, -area.top);
+                p.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                return b;
+            } finally {
+                p.close();
+            }
+        }
+    }
+
+    private void requestPage(final int page) {
+        if (image != null || page < 0 || page >= aspect.length) return;
+        if (cache.get(page) != null || !pending.add(page)) return;
+        final int token = docToken;
+        final int w = Math.max(1, Math.min(2200, Math.round(baseW)));
+        final int h = Math.max(1, Math.round(w * aspect[page]));
+        ex.execute(() -> {
+            Bitmap b = null;
+            boolean wanted = token == docToken && page >= visFirst - 1 && page <= visLast + 1;
+            if (wanted) {
+                try {
+                    // una página larguísima se dibuja más pequeña para no agotar la memoria
+                    float k = Math.min(1f, (float) Math.sqrt(12e6 / ((double) w * h)));
+                    int rw = Math.max(1, Math.round(w * k)), rh = Math.max(1, Math.round(h * k));
+                    b = renderPdf(page, rw, rh, new Rect(0, 0, rw, rh));
+                } catch (Throwable ignored) {
+                }
+            }
+            final Bitmap done = b;
+            main.post(() -> {
+                if (token != docToken) return;
+                pending.remove(page);
+                if (done != null) {
+                    cache.put(page, done);
+                    canvasView.invalidate();
+                } else if (!wanted) {
+                    canvasView.invalidate(); // si ha vuelto a hacer falta, se pide otra vez
+                }
+            });
+        });
+    }
+
+    /** Al parar, se redibuja lo que se ve con la nitidez exacta de este zoom. */
+    private final Runnable sharpen = new Runnable() {
+        @Override
+        public void run() {
+            if (image != null || aspect.length == 0 || nav.isMoving()) return;
+            final int token = docToken, pt = ++patchToken;
+            if (scale <= 1.02f) {
+                if (!patches.isEmpty()) {
+                    patches = new ArrayList<>();
+                    canvasView.invalidate();
+                }
+                return;
+            }
+            final List<int[]> jobs = new ArrayList<>(); // página, w, h, l, t, r, b
+            int a = pageAt(0), b = pageAt(viewH);
+            for (int p = a; p <= b; p++) {
+                int w = Math.round(pageW()), h = Math.round(pageH(p));
+                int l = Math.max(0, (int) Math.floor(-offX)), t = Math.max(0, (int) Math.floor(-pageTop(p)));
+                int r = Math.min(w, (int) Math.ceil(viewW - offX));
+                int bt = Math.min(h, (int) Math.ceil(viewH - pageTop(p)));
+                if (r - l > 2 && bt - t > 2) jobs.add(new int[]{p, w, h, l, t, r, bt});
+            }
+            ex.execute(() -> {
+                final List<Patch> out = new ArrayList<>();
+                try {
+                    for (int[] j : jobs) {
+                        if (token != docToken || pt != patchToken) return;
+                        Patch q = new Patch();
+                        q.page = j[0];
+                        q.area = new RectF((float) j[3] / j[1], (float) j[4] / j[2],
+                                (float) j[5] / j[1], (float) j[6] / j[2]);
+                        q.bmp = renderPdf(j[0], j[1], j[2], new Rect(j[3], j[4], j[5], j[6]));
+                        if (q.bmp != null) out.add(q);
+                    }
+                } catch (Throwable e) {
+                    return;
+                }
+                main.post(() -> {
+                    if (token != docToken || pt != patchToken) return;
+                    patches = out;
+                    canvasView.invalidate();
+                });
+            });
+        }
+    };
+
+    // ------------------------------------------------------------------ imagen
+
+    boolean isImage() {
+        return image != null;
+    }
+
+    Bitmap getImage() {
+        return image;
+    }
+
+    /** Cambia los colores que se ven, sin tocar todavía la imagen. null = como está. */
+    void previewFilter(ColorMatrix m) {
+        imageFilter = m;
+        canvasView.invalidate();
+    }
+
+    /** Sustituye la imagen (giro, recorte, ajuste…). Lo dibujado ya va incluido en la nueva. */
+    void replaceImage(final Bitmap next) {
+        if (image == null) return;
+        final Bitmap prev = image;
+        final List<Annot> old = new ArrayList<>(annots.get(0));
+        Runnable redo = () -> setImage(next, new ArrayList<>());
+        redo.run();
+        push(new Act(() -> setImage(prev, old), redo, true));
+    }
+
+    private void setImage(Bitmap b, List<Annot> l) {
+        image = b;
+        imagePreview = null;
+        imageFilter = null;
+        aspect = new float[]{(float) b.getHeight() / b.getWidth()};
+        annots.clear();
+        annots.add(new ArrayList<>(l));
+        selected = null;
+        layoutPages();
+        scale = 1f;
+        clampOffsets();
+        moved();
+    }
+
+    /** La imagen con todo lo dibujado encima. Se puede llamar desde otro hilo. */
+    static Bitmap flatten(Bitmap src, List<Annot> list) {
+        Bitmap out = src.copy(Bitmap.Config.ARGB_8888, true);
+        if (out == null) throw new OutOfMemoryError();
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        for (Annot a : list) a.draw(c, out.getWidth(), out.getHeight(), p);
+        return out;
+    }
+
+    RectF getCrop() {
+        return new RectF(crop);
+    }
+
+    // ------------------------------------------------------------------ historial
+
+    private void push(Act a) {
+        history.add(a);
+        if (savedAt != null && future.contains(savedAt)) lostSaved = true;
+        future.clear();
+        if (a.heavy) {
+            int heavy = 0;
+            for (int i = history.size() - 1; i >= 0; i--) {
+                if (history.get(i).heavy && ++heavy > MAX_IMAGE_UNDO) {
+                    if (savedAt == null || history.subList(0, i + 1).contains(savedAt)) lostSaved = true;
+                    history.subList(0, i + 1).clear();
+                    break;
+                }
+            }
+        }
+        canvasView.invalidate();
+        fireChanged();
+    }
+
+    boolean canUndo() {
+        return !history.isEmpty();
+    }
+
+    boolean canRedo() {
+        return !future.isEmpty();
+    }
+
+    void undo() {
+        if (history.isEmpty()) return;
+        Act a = history.remove(history.size() - 1);
+        selected = null;
+        a.undo.run();
+        future.add(a);
+        canvasView.invalidate();
+        fireChanged();
+    }
+
+    void redo() {
+        if (future.isEmpty()) return;
+        Act a = future.remove(future.size() - 1);
+        selected = null;
+        a.redo.run();
+        history.add(a);
+        canvasView.invalidate();
+        fireChanged();
+    }
+
+    private Act top() {
+        return history.isEmpty() ? null : history.get(history.size() - 1);
+    }
+
+    boolean hasChanges() {
+        return lostSaved || top() != savedAt;
+    }
+
+    /** Marca que sirve para saber, al acabar de guardar, qué estado se guardó. */
+    Object saveMark() {
+        return top();
+    }
+
+    void markSaved(Object mark) {
+        savedAt = (Act) mark;
+        lostSaved = false;
     }
 
     // ------------------------------------------------------------------ herramientas
@@ -262,12 +594,19 @@ public class PdfPane extends FrameLayout {
     void setTool(int t) {
         tool = t;
         selected = null;
-        invalidateAll();
+        if (t == TOOL_CROP) crop.set(0.05f, 0.05f, 0.95f, 0.95f);
+        if (t == TOOL_CROP && scale != 1f) fitWidth();
+        canvasView.invalidate();
         fireChanged();
     }
 
     int getPenColor() {
         return penColor;
+    }
+
+    void penWider(float f) {
+        penWidth = clamp(penWidth * f, 0.0015f, 0.08f);
+        canvasView.showBrush();
     }
 
     Annot getSelected() {
@@ -278,329 +617,527 @@ public class PdfPane extends FrameLayout {
         if (selected == a) return;
         selected = a;
         if (a != null) tool = TOOL_NONE;
-        invalidateAll();
+        canvasView.invalidate();
         fireChanged();
     }
 
-    void recolor(int color) {
+    /** Aplica un cambio a un elemento de forma que se pueda deshacer. */
+    private void change(final Annot a, Runnable r) {
+        final Annot before = a.copy();
+        r.run();
+        final Annot after = a.copy();
+        push(new Act(() -> a.set(before), () -> a.set(after), false));
+    }
+
+    void recolor(final int color) {
         penColor = color;
         if (selected != null && selected.type != Annot.SIGN && selected.type != Annot.RECT) {
-            selected.color = color;
+            final Annot s = selected;
+            change(s, () -> s.color = color);
         }
-        invalidateAll();
+        canvasView.invalidate();
         fireChanged();
     }
 
-    void scaleSelected(float f) {
+    void setText(final Annot a, final String s) {
+        change(a, () -> a.text = s);
+    }
+
+    void scaleSelected(final float f) {
         if (selected == null) return;
-        float W = paneW * scale;
-        float H = W * aspect[selected.page];
-        selected.scaleBy(f, W, H);
-        invalidateAll();
+        final Annot s = selected;
+        final float w = pageW(), h = pageH(s.page);
+        change(s, () -> s.scaleBy(f, w, h));
     }
 
     void deleteSelected() {
         if (selected == null) return;
-        annots.get(selected.page).remove(selected);
-        history.remove(selected);
+        List<Annot> one = new ArrayList<>();
+        one.add(selected);
         selected = null;
-        invalidateAll();
-        fireChanged();
+        remove(one);
     }
 
-    boolean canUndo() {
-        return !history.isEmpty();
-    }
-
-    void undo() {
-        if (history.isEmpty()) return;
-        Annot last = history.remove(history.size() - 1);
-        annots.get(last.page).remove(last);
-        if (selected == last) selected = null;
-        invalidateAll();
-        fireChanged();
+    private void remove(final List<Annot> gone) {
+        final int[] idx = new int[gone.size()];
+        for (int i = 0; i < idx.length; i++) {
+            idx[i] = annots.get(gone.get(i).page).indexOf(gone.get(i));
+            annots.get(gone.get(i).page).remove(gone.get(i));
+        }
+        push(new Act(() -> {
+            for (int i = idx.length - 1; i >= 0; i--) {
+                List<Annot> l = annots.get(gone.get(i).page);
+                l.add(Math.max(0, Math.min(idx[i], l.size())), gone.get(i));
+            }
+        }, () -> {
+            for (Annot a : gone) annots.get(a.page).remove(a);
+        }, false));
     }
 
     boolean hasAnnots() {
-        return !history.isEmpty();
+        for (List<Annot> l : annots) if (!l.isEmpty()) return true;
+        return false;
     }
 
     /** Copia de las anotaciones por página, para guardarlas en otro hilo. */
     List<List<Annot>> snapshot() {
         List<List<Annot>> out = new ArrayList<>();
-        for (List<Annot> l : annots) out.add(new ArrayList<>(l));
+        for (List<Annot> l : annots) {
+            List<Annot> c = new ArrayList<>();
+            for (Annot a : l) c.add(a.copy());
+            out.add(c);
+        }
         return out;
     }
 
     /** Pone el elemento en el centro de lo que se ve en pantalla y lo deja seleccionado. */
     void addCentered(Annot a) {
         if (annots.isEmpty()) return;
-        int pos = 0;
-        float u = 0.5f, v = 0.5f;
-        if (adapter != null && adapter.getItemCount() > 0) {
-            float cx = Math.min(hsv.getScrollX() + hsv.getWidth() / 2f, list.getWidth() - 1f);
-            float cy = list.getHeight() / 2f;
-            View c = list.findChildViewUnder(cx, cy);
-            if (c == null && list.getChildCount() > 0) c = list.getChildAt(0);
-            if (c != null) {
-                int p = list.getChildAdapterPosition(c);
-                if (p >= 0) pos = p;
-                u = clamp((cx - c.getLeft()) / Math.max(1, c.getWidth()), 0.2f, 0.8f);
-                v = clamp((cy - c.getTop()) / Math.max(1, c.getHeight()), 0.15f, 0.85f);
-            }
-        }
-        a.page = Math.min(pos, annots.size() - 1);
+        int p = currentPage();
+        float u = clamp((viewW / 2f - offX) / pageW(), 0.1f, 0.9f);
+        float v = clamp((viewH / 2f - pageTop(p)) / pageH(p), 0.1f, 0.9f);
+        // con mucho zoom, el elemento aparece a un tamaño razonable en pantalla
+        float k = scale > 1f ? 1f / scale : 1f;
+        a.page = p;
         if (a.type == Annot.TEXT) {
-            a.u = Math.max(0.03f, u - 0.15f);
+            a.size = Math.max(0.008f, a.size * k);
+            a.u = Math.max(0.02f, u - 0.15f * k);
             a.v = v;
         } else {
+            a.size = Math.max(0.02f, a.size * k);
+            a.w = Math.max(0.05f, a.w * k);
             a.cu = u;
             a.cv = v;
         }
-        annots.get(a.page).add(a);
-        history.add(a);
         tool = TOOL_NONE;
         selected = a;
-        invalidateAll();
-        fireChanged();
-    }
-
-    void refresh() {
-        invalidateAll();
+        commit(a);
     }
 
     private static float clamp(float v, float lo, float hi) {
         return Math.max(lo, Math.min(hi, v));
     }
 
-    private void commit(Annot a) {
+    private void commit(final Annot a) {
         annots.get(a.page).add(a);
-        history.add(a);
-        invalidateAll();
-        fireChanged();
+        push(new Act(() -> annots.get(a.page).remove(a), () -> annots.get(a.page).add(a), false));
     }
 
-    private Annot hitTest(int page, float x, float y, float W, float H) {
+    private Annot hitTest(int page, float x, float y) {
         if (page < 0 || page >= annots.size()) return null;
         List<Annot> l = annots.get(page);
         for (int i = l.size() - 1; i >= 0; i--) {
-            if (l.get(i).hit(x, y, W, H)) return l.get(i);
+            if (l.get(i).hit(x - offX, y - pageTop(page), pageW(), pageH(page))) return l.get(i);
         }
         return null;
-    }
-
-    private void invalidateAll() {
-        for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).invalidate();
     }
 
     private void fireChanged() {
         if (listener != null) listener.onPaneChanged();
     }
 
-    // ------------------------------------------------------------------ página
+    // ------------------------------------------------------------------ lienzo
 
-    private final class PageView extends ImageView {
-        int page;
-        private Annot draft;
-        private int gesture; // 0 nada, 1 trazo, 2 recuadro, 3 arrastrar
-        private float lastX, lastY, downX, downY, startU, startV;
-        private boolean moved;
+    private final class PageCanvas extends View implements TouchNav.Host {
+        private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint white = new Paint();
+        private final Paint selPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dim = new Paint();
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rub = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF dst = new RectF();
 
-        PageView(Context c) {
+        private static final int G_INK = 1, G_RECT = 2, G_MOVE = 3, G_ERASE = 4, G_CROP = 5;
+        private int gesture, gPage;
+        private Annot draft, before;
+        private float gx, gy;
+        private int cropEdges; // 1 izq, 2 arriba, 4 dcha, 8 abajo, 16 mover
+        private final List<float[]> rubPts = new ArrayList<>();
+        private long brushUntil;
+
+        PageCanvas(Context c) {
             super(c);
-            setBackgroundColor(Color.WHITE);
-            setScaleType(ScaleType.FIT_XY);
-        }
-
-        private void disallow(boolean b) {
-            ViewParent p = getParent();
-            if (p != null) p.requestDisallowInterceptTouchEvent(b);
+            white.setColor(Color.WHITE);
+            selPaint.setStyle(Paint.Style.STROKE);
+            selPaint.setColor(Color.rgb(41, 121, 255));
+            selPaint.setStrokeWidth(4f);
+            selPaint.setPathEffect(new DashPathEffect(new float[]{18f, 10f}, 0f));
+            dim.setColor(Color.argb(150, 0, 0, 0));
+            frame.setColor(Color.WHITE);
+            frame.setStyle(Paint.Style.STROKE);
+            frame.setStrokeWidth(2 * density);
+            rub.setColor(Color.argb(120, 255, 80, 80));
+            rub.setStyle(Paint.Style.STROKE);
+            rub.setStrokeCap(Paint.Cap.ROUND);
+            rub.setStrokeJoin(Paint.Join.ROUND);
         }
 
         @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float W = getWidth(), H = getHeight();
-            if (W <= 0 || H <= 0 || page >= annots.size()) return;
-            for (Annot a : annots.get(page)) a.draw(canvas, W, H, paint);
-            if (draft != null) draft.draw(canvas, W, H, paint);
-            if (selected != null && selected.page == page) {
-                RectF bb = selected.bounds(W, H);
-                bb.inset(-10f, -10f);
-                canvas.drawRect(bb, selPaint);
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            float fx = 0.5f, fy = 0;
+            int p = 0;
+            boolean had = aspect.length > 0 && viewW > 0 && viewH > 0;
+            float mid = ow == w ? 0 : viewH / 2f; // al girar se conserva el centro
+            if (had) {
+                p = pageAt(mid);
+                fx = (viewW / 2f - offX) / pageW();
+                fy = (mid - pageTop(p)) / pageH(p);
+            }
+            viewW = w;
+            viewH = h;
+            if (aspect.length == 0) return;
+            layoutPages();
+            if (had) {
+                offX = w / 2f - fx * pageW();
+                offY = (ow == w ? 0 : h / 2f) - fy * pageH(p) - tops[p] * scale;
+            }
+            if (ow != w) {
+                cache.evictAll();
+                patches = new ArrayList<>();
+            }
+            clampOffsets();
+            onSettled();
+            post(PdfPane.this::updateIndicator);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            if (aspect.length == 0) return;
+            int a = pageAt(0), b = pageAt(viewH);
+            visFirst = a;
+            visLast = b;
+            float w = pageW();
+            for (int p = a; p <= b; p++) {
+                float h = pageH(p), top = pageTop(p);
+                dst.set(offX, top, offX + w, top + h);
+                if (image != null) {
+                    drawImage(c);
+                } else {
+                    c.drawRect(dst, white);
+                    Bitmap base = cache.get(p);
+                    if (base != null) c.drawBitmap(base, null, dst, bmpPaint);
+                    else requestPage(p);
+                    for (Patch q : patches) {
+                        if (q.page != p) continue;
+                        dst.set(offX + q.area.left * w, top + q.area.top * h,
+                                offX + q.area.right * w, top + q.area.bottom * h);
+                        c.drawBitmap(q.bmp, null, dst, bmpPaint);
+                    }
+                }
+                c.save();
+                c.clipRect(offX, top, offX + w, top + h);
+                c.translate(offX, top);
+                for (Annot n : annots.get(p)) n.draw(c, w, h, paint);
+                if (draft != null && gPage == p) draft.draw(c, w, h, paint);
+                c.restore();
+                if (selected != null && selected.page == p) {
+                    RectF bb = selected.bounds(w, h);
+                    bb.offset(offX, top);
+                    bb.inset(-10f, -10f);
+                    c.drawRect(bb, selPaint);
+                }
+            }
+            if (image == null && !nav.isPinching()) {
+                requestPage(b + 1);
+                requestPage(a - 1);
+            }
+            if (gesture == G_ERASE && !rubPts.isEmpty()) {
+                rub.setStrokeWidth(rubRadius() * 2);
+                Path path = new Path();
+                path.moveTo(rubPts.get(0)[0], rubPts.get(0)[1]);
+                for (float[] q : rubPts) path.lineTo(q[0], q[1]);
+                path.lineTo(gx + 0.1f, gy);
+                c.drawPath(path, rub);
+            }
+            if (tool == TOOL_CROP) drawCrop(c);
+            if (System.currentTimeMillis() < brushUntil) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(tool == TOOL_ERASE ? Color.argb(150, 255, 80, 80) : penColor);
+                float r = tool == TOOL_ERASE ? rubRadius() : penWidth * w / 2f;
+                c.drawCircle(viewW / 2f, viewH / 2f, r, paint);
+                frame.setStrokeWidth(density);
+                c.drawCircle(viewW / 2f, viewH / 2f, r + density, frame);
+                frame.setStrokeWidth(2 * density);
             }
         }
+
+        private void drawImage(Canvas c) {
+            Bitmap b = image;
+            int mw = c.getMaximumBitmapWidth(), mh = c.getMaximumBitmapHeight();
+            if (c.isHardwareAccelerated() && (b.getWidth() > mw || b.getHeight() > mh)) {
+                if (imagePreview == null) {
+                    float k = Math.min((float) mw / b.getWidth(), (float) mh / b.getHeight());
+                    imagePreview = Bitmap.createScaledBitmap(b, Math.max(1, (int) (b.getWidth() * k)),
+                            Math.max(1, (int) (b.getHeight() * k)), true);
+                }
+                b = imagePreview;
+            }
+            bmpPaint.setColorFilter(imageFilter == null ? null : new ColorMatrixColorFilter(imageFilter));
+            c.drawBitmap(b, null, dst, bmpPaint);
+            bmpPaint.setColorFilter(null);
+        }
+
+        private RectF cropOnScreen() {
+            float w = pageW(), h = pageH(0), t = pageTop(0);
+            return new RectF(offX + crop.left * w, t + crop.top * h,
+                    offX + crop.right * w, t + crop.bottom * h);
+        }
+
+        private void drawCrop(Canvas c) {
+            RectF r = cropOnScreen();
+            c.drawRect(0, 0, viewW, r.top, dim);
+            c.drawRect(0, r.bottom, viewW, viewH, dim);
+            c.drawRect(0, r.top, r.left, r.bottom, dim);
+            c.drawRect(r.right, r.top, viewW, r.bottom, dim);
+            c.drawRect(r, frame);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            float k = 8 * density;
+            for (float x : new float[]{r.left, r.centerX(), r.right}) {
+                for (float y : new float[]{r.top, r.centerY(), r.bottom}) {
+                    if (x == r.centerX() && y == r.centerY()) continue;
+                    c.drawCircle(x, y, k, paint);
+                }
+            }
+        }
+
+        void showBrush() {
+            brushUntil = System.currentTimeMillis() + 900;
+            invalidate();
+            postDelayed(this::invalidate, 950);
+        }
+
+        /** Radio de la goma en pantalla. */
+        private float rubRadius() {
+            float k = penWidth / (image != null ? 0.008f : 0.004f);
+            return clamp(12 * density * k, 3 * density, 70 * density);
+        }
+
+        // -------------------------------------------------------------- gestos
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            float W = getWidth(), H = getHeight();
-            if (W <= 0 || H <= 0) return false;
-            float x = ev.getX(), y = ev.getY();
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: {
-                    moved = false;
-                    downX = x;
-                    downY = y;
-                    lastX = x;
-                    lastY = y;
-                    gesture = 0;
-                    draft = null;
-                    if (tool == TOOL_INK) {
-                        Annot a = new Annot(Annot.INK);
-                        a.page = page;
-                        a.color = penColor;
-                        a.pts.add(new float[]{x / W, y / H});
-                        draft = a;
-                        gesture = 1;
-                        disallow(true);
-                        invalidate();
-                        return true;
-                    }
-                    if (tool == TOOL_HIGHLIGHT || tool == TOOL_COVER) {
-                        Annot a = new Annot(Annot.RECT);
-                        a.page = page;
-                        a.highlight = tool == TOOL_HIGHLIGHT;
-                        startU = x / W;
-                        startV = y / H;
-                        a.l = a.r = startU;
-                        a.t = a.b = startV;
-                        draft = a;
-                        gesture = 2;
-                        disallow(true);
-                        invalidate();
-                        return true;
-                    }
-                    Annot hit = hitTest(page, x, y, W, H);
-                    if (hit != null) {
-                        select(hit);
-                        gesture = 3;
-                        disallow(true);
-                    }
-                    return true;
+            return aspect.length > 0 && nav.onTouch(ev);
+        }
+
+        @Override
+        public boolean onGrab(float x, float y) {
+            gPage = pageAt(y);
+            gx = x;
+            gy = y;
+            gesture = 0;
+            draft = null;
+            float u = (x - offX) / pageW(), v = (y - pageTop(gPage)) / pageH(gPage);
+            if (tool == TOOL_INK) {
+                draft = new Annot(Annot.INK);
+                draft.page = gPage;
+                draft.color = penColor;
+                draft.strokeW = penWidth / Math.max(1f, scale);
+                draft.pts.add(new float[]{u, v});
+                gesture = G_INK;
+            } else if (tool == TOOL_HIGHLIGHT || tool == TOOL_COVER) {
+                draft = new Annot(Annot.RECT);
+                draft.page = gPage;
+                draft.highlight = tool == TOOL_HIGHLIGHT;
+                draft.l = draft.r = u;
+                draft.t = draft.b = v;
+                gesture = G_RECT;
+            } else if (tool == TOOL_ERASE) {
+                rubPts.clear();
+                rubPts.add(new float[]{x, y});
+                gesture = G_ERASE;
+            } else if (tool == TOOL_CROP) {
+                RectF r = cropOnScreen();
+                float s = 32 * density;
+                cropEdges = 0;
+                if (x > r.left - s && x < r.right + s && y > r.top - s && y < r.bottom + s) {
+                    float in = Math.min(s, Math.min(r.width(), r.height()) / 3f);
+                    if (x < r.left + in) cropEdges |= 1;
+                    else if (x > r.right - in) cropEdges |= 4;
+                    if (y < r.top + in) cropEdges |= 2;
+                    else if (y > r.bottom - in) cropEdges |= 8;
+                    if (cropEdges == 0) cropEdges = 16;
                 }
-                case MotionEvent.ACTION_MOVE: {
-                    if (Math.abs(x - downX) > 12f || Math.abs(y - downY) > 12f) moved = true;
-                    if (gesture == 1 && draft != null && ev.getPointerCount() == 1) {
-                        float[] last = draft.pts.get(draft.pts.size() - 1);
-                        float dx = (x / W - last[0]) * W, dy = (y / H - last[1]) * H;
-                        if (dx * dx + dy * dy >= 4f) {
-                            draft.pts.add(new float[]{x / W, y / H});
-                            invalidate();
-                        }
-                    } else if (gesture == 2 && draft != null) {
-                        draft.l = Math.min(startU, x / W);
-                        draft.r = Math.max(startU, x / W);
-                        draft.t = Math.min(startV, y / H);
-                        draft.b = Math.max(startV, y / H);
-                        invalidate();
-                    } else if (gesture == 3 && selected != null) {
-                        selected.moveBy((x - lastX) / W, (y - lastY) / H);
-                        lastX = x;
-                        lastY = y;
-                        invalidate();
-                    }
-                    return true;
+                if (cropEdges == 0) return false;
+                gesture = G_CROP;
+            } else if (selected != null && selected.page == gPage
+                    && selected.hit(x - offX, y - pageTop(gPage), pageW(), pageH(gPage))) {
+                before = selected.copy();
+                gesture = G_MOVE;
+            }
+            if (gesture != 0) invalidate();
+            return gesture != 0;
+        }
+
+        @Override
+        public void onGrabMove(float x, float y) {
+            float w = pageW(), h = pageH(gPage);
+            float u = clamp((x - offX) / w, 0f, 1f), v = clamp((y - pageTop(gPage)) / h, 0f, 1f);
+            float du = (x - gx) / w, dv = (y - gy) / h;
+            switch (gesture) {
+                case G_INK: {
+                    float[] last = draft.pts.get(draft.pts.size() - 1);
+                    float dx = (u - last[0]) * w, dy = (v - last[1]) * h;
+                    if (dx * dx + dy * dy < 4f) return;
+                    draft.pts.add(new float[]{u, v});
+                    break;
                 }
-                case MotionEvent.ACTION_UP: {
-                    if (gesture == 1 && draft != null) {
-                        commit(draft);
-                    } else if (gesture == 2 && draft != null) {
-                        if ((draft.r - draft.l) * W > 12f && (draft.b - draft.t) * H > 8f) commit(draft);
-                    } else if (gesture == 3) {
-                        fireChanged();
-                    } else if (!moved && tool == TOOL_NONE) {
-                        select(null);
+                case G_RECT:
+                    draft.r = u;
+                    draft.b = v;
+                    break;
+                case G_MOVE:
+                    if (selected == null) return;
+                    selected.moveBy(du, dv);
+                    break;
+                case G_ERASE:
+                    rubPts.add(new float[]{x, y});
+                    break;
+                case G_CROP: {
+                    float mu = Math.min(0.9f, 48 * density / w), mv = Math.min(0.9f, 48 * density / h);
+                    if (cropEdges == 16) {
+                        du = clamp(du, -crop.left, 1 - crop.right);
+                        dv = clamp(dv, -crop.top, 1 - crop.bottom);
+                        crop.offset(du, dv);
                     }
-                    draft = null;
-                    gesture = 0;
-                    invalidate();
-                    return true;
-                }
-                case MotionEvent.ACTION_POINTER_DOWN:
-                case MotionEvent.ACTION_CANCEL: {
-                    draft = null;
-                    gesture = 0;
-                    invalidate();
-                    return true;
+                    if ((cropEdges & 1) != 0) crop.left = clamp(crop.left + du, 0, crop.right - mu);
+                    if ((cropEdges & 4) != 0) crop.right = clamp(crop.right + du, crop.left + mu, 1);
+                    if ((cropEdges & 2) != 0) crop.top = clamp(crop.top + dv, 0, crop.bottom - mv);
+                    if ((cropEdges & 8) != 0) crop.bottom = clamp(crop.bottom + dv, crop.top + mv, 1);
+                    break;
                 }
                 default:
-                    return true;
             }
-        }
-    }
-
-    private final class Adapter extends RecyclerView.Adapter<Adapter.VH> {
-        private final int count;
-
-        Adapter(int count) {
-            this.count = count;
-        }
-
-        final class VH extends RecyclerView.ViewHolder {
-            final PageView iv;
-
-            VH(PageView v) {
-                super(v);
-                iv = v;
-            }
+            gx = x;
+            gy = y;
+            invalidate();
         }
 
         @Override
-        public VH onCreateViewHolder(ViewGroup parent, int type) {
-            PageView iv = new PageView(parent.getContext());
-            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.bottomMargin = 12;
-            iv.setLayoutParams(lp);
-            return new VH(iv);
+        public void onGrabEnd(boolean cancelled) {
+            final Annot d = draft;
+            int g = gesture;
+            draft = null;
+            gesture = 0;
+            float w = pageW(), h = aspect.length == 0 ? 1 : pageH(gPage);
+            if (g == G_MOVE && selected != null) {
+                final Annot s = selected, b = before, after = s.copy();
+                if (cancelled) s.set(b);
+                else if (!same(b, after)) push(new Act(() -> s.set(b), () -> s.set(after), false));
+            } else if (!cancelled && g == G_INK) {
+                commit(d);
+            } else if (!cancelled && g == G_RECT) {
+                float l = Math.min(d.l, d.r), r = Math.max(d.l, d.r);
+                float t = Math.min(d.t, d.b), b = Math.max(d.t, d.b);
+                d.l = l;
+                d.r = r;
+                d.t = t;
+                d.b = b;
+                if ((r - l) * w > 12f && (b - t) * h > 8f) commit(d);
+            } else if (!cancelled && g == G_ERASE) {
+                erase();
+            }
+            invalidate();
         }
 
-        @Override
-        public void onBindViewHolder(final VH h, final int position) {
-            final int w = Math.round(paneW * scale);
-            final float asp = position < aspect.length ? aspect[position] : 1.41f;
-            h.iv.page = position;
-            h.iv.setImageBitmap(null);
-            h.iv.setAdjustViewBounds(false);
-            h.iv.setMinimumHeight(Math.round(w * asp));
-            h.iv.setTag(position);
-            ex.execute(new Runnable() {
-                @Override
-                public void run() {
-                    Bitmap bmp;
-                    try {
-                        synchronized (lock) {
-                            if (renderer == null) return;
-                            PdfRenderer.Page page = renderer.openPage(position);
-                            int bw = Math.min(w, MAX_BITMAP_W);
-                            int bh = Math.max(1, Math.round(bw * (float) page.getHeight() / page.getWidth()));
-                            bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-                            bmp.eraseColor(Color.WHITE);
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                            page.close();
-                        }
-                    } catch (Throwable e) {
-                        return;
+        private boolean same(Annot a, Annot b) {
+            RectF x = a.bounds(1000, 1000), y = b.bounds(1000, 1000);
+            return Math.abs(x.left - y.left) < 0.5f && Math.abs(x.top - y.top) < 0.5f;
+        }
+
+        /** La goma quita lo que se ha dibujado; si no hay nada dibujado debajo, borra en la foto. */
+        private void erase() {
+            float w = pageW(), h = pageH(gPage), top = pageTop(gPage), rad = rubRadius();
+            List<Annot> gone = new ArrayList<>();
+            for (Annot a : annots.get(gPage)) {
+                for (float[] q : rubPts) {
+                    if (a.touches(q[0] - offX, q[1] - top, rad, w, h)) {
+                        gone.add(a);
+                        break;
                     }
-                    final Bitmap done = bmp;
-                    main.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            Object tag = h.iv.getTag();
-                            if (tag != null && (Integer) tag == position) {
-                                h.iv.setMinimumHeight(0);
-                                h.iv.setAdjustViewBounds(true);
-                                h.iv.setImageBitmap(done);
-                            }
-                        }
-                    });
                 }
-            });
+            }
+            if (!gone.isEmpty()) {
+                remove(gone);
+                return;
+            }
+            if (image == null) return;
+            float k = image.getWidth() / w;
+            List<float[]> pts = new ArrayList<>();
+            for (float[] q : rubPts) pts.add(new float[]{(q[0] - offX) * k, (q[1] - top) * k});
+            final Bitmap target = image;
+            ImageOps.Healed healed = null;
+            try {
+                healed = ImageOps.heal(target, pts, rad * k);
+            } catch (OutOfMemoryError ignored) {
+            }
+            if (healed == null) return;
+            final ImageOps.Healed r = healed;
+            Runnable redo = () -> {
+                r.put(target, r.after);
+                imagePreview = null;
+            };
+            redo.run();
+            push(new Act(() -> {
+                r.put(target, r.before);
+                imagePreview = null;
+            }, redo, false));
         }
 
         @Override
-        public int getItemCount() {
-            return count;
+        public void onPan(float dx, float dy) {
+            float ox = offX, oy = offY;
+            offX += dx;
+            offY += dy;
+            clampOffsets();
+            if (ox != offX || oy != offY) moved();
+        }
+
+        @Override
+        public void onZoom(float f, float fx, float fy) {
+            float ns = clamp(scale * f, minScale(), MAX_SCALE);
+            float k = ns / scale;
+            if (k != 1f) {
+                offX = fx - (fx - offX) * k;
+                offY = fy - (fy - offY) * k;
+                scale = ns;
+            }
+            clampOffsets();
+            moved();
+        }
+
+        @Override
+        public void onTap(float x, float y) {
+            if (aspect.length == 0 || tool != TOOL_NONE) return;
+            Annot hit = hitTest(pageAt(y), x, y);
+            if (hit != null) select(hit);
+            else if (selected != null) select(null);
+            else if (listener != null) listener.onPaneTap();
+        }
+
+        @Override
+        public void onDoubleTap(float x, float y) {
+            if (tool != TOOL_NONE) return;
+            // de lejos o ampliado vuelve a ajustar; ajustado, acerca justo donde se toca
+            zoomTo(Math.abs(scale - 1f) > 0.05f ? 1f : 2.5f, x, y);
+        }
+
+        @Override
+        public void onLongPress(float x, float y) {
+        }
+
+        @Override
+        public boolean wantsDoubleTap(float x, float y) {
+            return tool == TOOL_NONE && selected == null && hitTest(pageAt(y), x, y) == null;
+        }
+
+        @Override
+        public void onSettled() {
+            updateIndicator();
+            invalidate();
+            removeCallbacks(sharpen);
+            postDelayed(sharpen, 60);
         }
     }
 }
