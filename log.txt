@@ -1,0 +1,2 @@
+--------- beginning of main
+12-29 21:08:25.742  4991  5027 I VISOR   : zoom x2.9999983 (dedos x3), desvío 1.2207031E-4,-9.765625E-4 px

@@ -1,0 +1,8 @@
+
+es.carlos.visorpdf.AppTest:.........
+
+Time: 248.651
+
+OK (9 tests)
+
+
