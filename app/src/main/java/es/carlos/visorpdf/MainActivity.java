@@ -291,6 +291,8 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
+        if (label.equals("−")) b.setContentDescription("Más fino");
+        if (label.equals("+")) b.setContentDescription("Más grueso");
         b.setTextSize(label.equals("−") || label.equals("+") ? 22 : 14);
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setMinWidth(0);

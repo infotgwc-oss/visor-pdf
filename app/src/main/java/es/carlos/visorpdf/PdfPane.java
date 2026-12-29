@@ -592,10 +592,16 @@ public class PdfPane extends FrameLayout {
     }
 
     void setTool(int t) {
+        boolean wasCrop = tool == TOOL_CROP;
         tool = t;
         selected = null;
-        if (t == TOOL_CROP) crop.set(0.05f, 0.05f, 0.95f, 0.95f);
-        if (t == TOOL_CROP && scale != 1f) fitWidth();
+        if (t == TOOL_CROP) {
+            crop.set(0, 0, 1, 1);
+            // la foto se encoge un poco: junto al borde, Android toma el gesto por «atrás»
+            zoomTo(0.82f, viewW / 2f, viewH / 2f);
+        } else if (wasCrop) {
+            fitWidth();
+        }
         canvasView.invalidate();
         fireChanged();
     }

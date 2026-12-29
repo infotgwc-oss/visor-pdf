@@ -456,6 +456,22 @@ public class AppTest {
         in.runOnMainSync(pane::fitWidth);
         SystemClock.sleep(700);
 
+        // borrar el sol: queda el cielo de alrededor
+        float side = pane.getWidth(), topY = cy - side * 0.375f;
+        final int sx = first.getWidth() * 7 / 10, sy = first.getHeight() / 10 + first.getWidth() / 10;
+        int sun = first.getPixel(sx, sy);
+        tapText("🧽 Borrar");
+        for (int i = 0; i < 5; i++) tapDesc("Más grueso");
+        for (int k = -4; k <= 4; k++) {
+            float yy = topY + side * 0.75f * sy / first.getHeight() + k * side * 0.026f;
+            drag(o[0] + side * 0.585f, yy, o[0] + side * 0.815f, yy);
+        }
+        SystemClock.sleep(1500);
+        shot("img_4b_sin_sol");
+        assertTrue("el sol ya no está", first.getPixel(sx, sy) != sun);
+        for (int i = 0; i < 9; i++) if (dev.findObject(By.desc("Deshacer")) != null) tapDesc("Deshacer");
+        assertEquals("deshacer lo devuelve", sun, first.getPixel(sx, sy));
+
         tapText("✏ Dibujar");
         shot("img_5_barra");
         drag(cx - 200, cy - 100, cx + 200, cy + 60);
@@ -475,7 +491,7 @@ public class AppTest {
 
         tapText("✂ Recortar");
         shot("img_9_recorte");
-        drag(cx - pane.getWidth() * 0.45f, cy, cx - pane.getWidth() / 4f, cy);
+        drag(cx - pane.getWidth() * 0.41f, cy, cx - pane.getWidth() / 4f, cy);
         tapText("✂ Recortar así");
         SystemClock.sleep(1500);
         assertTrue("más estrecha: " + pane.getImage().getWidth() + " de " + first.getWidth(),
@@ -488,11 +504,12 @@ public class AppTest {
         assertEquals(w0, pane.getImage().getHeight());
 
         Bitmap b0 = pane.getImage();
+        int gen = b0.getGenerationId();
         tapText("🧽 Borrar");
         drag(cx - 80, cy - 60, cx + 80, cy - 60);
-        SystemClock.sleep(2500);
+        SystemClock.sleep(1500);
         shot("img_11_borrado");
-        assertTrue("ha cambiado la foto", pane.getImage() != b0);
+        assertTrue("ha cambiado la foto", pane.getImage().getGenerationId() != gen);
 
         tapText("☀ Corregir");
         android.widget.LinearLayout ap = (android.widget.LinearLayout) get(act, "adjustPanel");
