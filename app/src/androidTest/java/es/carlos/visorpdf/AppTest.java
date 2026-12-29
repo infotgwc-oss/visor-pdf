@@ -318,6 +318,154 @@ public class AppTest {
         assertFalse(pane.hasAnnots());
     }
 
+    private String clip() {
+        return onUi(() -> {
+            android.content.ClipData d = ((android.content.ClipboardManager)
+                    act.getSystemService(Context.CLIPBOARD_SERVICE)).getPrimaryClip();
+            return d == null ? "" : d.getItemAt(0).getText().toString();
+        });
+    }
+
+    /** Pulsación larga; si dx, dy no son 0, sigue arrastrando sin levantar el dedo. */
+    private void hold(float x, float y, float dx, float dy, String shot) {
+        long t = SystemClock.uptimeMillis();
+        event(t, MotionEvent.ACTION_DOWN, new float[]{x, y});
+        SystemClock.sleep(900);
+        for (int i = 1; i <= 20; i++) {
+            event(t, MotionEvent.ACTION_MOVE, new float[]{x + dx * i / 20f, y + dy * i / 20f});
+            SystemClock.sleep(8);
+        }
+        if (shot != null) shot(shot);
+        event(t, MotionEvent.ACTION_UP, new float[]{x + dx, y + dy});
+        SystemClock.sleep(900);
+    }
+
+    @Test
+    public void a2_pdfCopiar() throws Exception {
+        open(pdf());
+        final PdfPane pane = (PdfPane) get(act, "pdfPane");
+        SystemClock.sleep(3000);
+        int[] o = at(pane);
+        float k = pane.getWidth() / 595f, oy = o[1] + num(pane, "offY");
+        // el título empieza en (50, 80) con letra de 26
+        hold(o[0] + 90 * k, oy + 72 * k, 0, 0, null);
+        assertTrue(pane.hasText());
+        shot("copiar_1_palabra");
+        tapText("Copiar");
+        assertEquals("Documento", clip());
+        assertFalse(pane.hasText());
+        // sin levantar el dedo, de la línea 1 (y=120) a la 3 (y=154)
+        hold(o[0] + 60 * k, oy + 117 * k, 150 * k, 34 * k, "copiar_2_arrastrando");
+        shot("copiar_3_varias");
+        tapText("Copiar");
+        String c = clip();
+        assertTrue(c, c.startsWith("Línea 1: texto pequeño para leer de cerca.\nLínea 2:") && c.contains("Línea 3: texto"));
+        // tirando del final de la elección
+        hold(o[0] + 90 * k, oy + 72 * k, 0, 0, null);
+        long b = ((Number) get(pane, "selB")).longValue();
+        PdfText.Page t = ((android.util.LruCache<Integer, PdfText.Page>) get(pane, "texts")).get(0);
+        float hx = o[0] + t.box[(int) b * 4 + 2] * pane.getWidth();
+        float hy = oy + t.box[(int) b * 4 + 3] * 842 * k + 10 * app.getResources().getDisplayMetrics().density;
+        drag(hx, hy, hx + 60 * k, hy);
+        tapText("Copiar");
+        assertTrue(clip(), clip().startsWith("Documento de pr"));
+        // página y documento enteros desde el botón
+        tapText(".*Copiar");
+        shot("copiar_4_menu");
+        tapText("Copiar la página 1");
+        SystemClock.sleep(800);
+        assertTrue(clip().contains("página 1") && clip().contains("Línea 40") && !clip().contains("página 2"));
+        tapText(".*Copiar");
+        tapText("Copiar todo el documento");
+        SystemClock.sleep(3000);
+        assertTrue(clip().contains("página 1\n") && clip().contains("página 12"));
+        // ampliado también acierta, y atrás quita la elección sin cerrar nada
+        pinch(o[0] + pane.getWidth() / 2f, o[1] + 300, 200, 400, null);
+        SystemClock.sleep(500);
+        float s = pane.getScale();
+        float x = o[0] + num(pane, "offX") + 230 * k * s, y = o[1] + num(pane, "offY") + 72 * k * s;
+        if (y > o[1] + 20 && x > o[0] && x < o[0] + pane.getWidth()) {
+            hold(x, y, 0, 0, null);
+            assertTrue(pane.hasText());
+            shot("copiar_5_ampliado");
+            tapText("Copiar");
+            assertEquals("prueba", clip().replace(",", ""));
+        }
+        tap(o[0] + 300, o[1] + 700);
+        assertEquals("sigue entrando en pantalla completa", View.GONE, ((View) get(act, "topBar")).getVisibility());
+    }
+
+    /** Páginas giradas: cada letra tiene que quedar donde se ve. */
+    @Test
+    public void a3_textoGirado() throws Exception {
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(app);
+        File f = new File(app.getFilesDir(), "girado.pdf");
+        com.tom_roush.pdfbox.pdmodel.PDDocument d = new com.tom_roush.pdfbox.pdmodel.PDDocument();
+        for (int rot = 0; rot < 360; rot += 90) {
+            com.tom_roush.pdfbox.pdmodel.PDPage p = new com.tom_roush.pdfbox.pdmodel.PDPage(
+                    new com.tom_roush.pdfbox.pdmodel.common.PDRectangle(20, 30, 600, 800));
+            p.setRotation(rot);
+            d.addPage(p);
+            com.tom_roush.pdfbox.pdmodel.PDPageContentStream cs =
+                    new com.tom_roush.pdfbox.pdmodel.PDPageContentStream(d, p);
+            for (int own = 0; own < 2; own++) { // tal cual, y derecho para quien lee la página girada
+                cs.beginText();
+                cs.setFont(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 20);
+                cs.setTextMatrix(com.tom_roush.pdfbox.util.Matrix.getRotateInstance(
+                        Math.toRadians(own * rot), 320, own == 0 ? 230 : 530));
+                cs.showText(own == 0 ? "Hola" : "Factura");
+                cs.endText();
+            }
+            cs.close();
+        }
+        d.save(f);
+        d.close();
+        PdfPane.Opened op = PdfPane.openFile(f);
+        PdfText tx = new PdfText(app, f);
+        for (int i = 0; i < 4; i++) {
+            PdfText.Page t = tx.read(i);
+            String all = t.text.toString();
+            assertTrue(all, all.contains("Hola") && all.contains("Factura"));
+            android.graphics.pdf.PdfRenderer.Page g = op.renderer.openPage(i);
+            Bitmap b = Bitmap.createBitmap(g.getWidth(), g.getHeight(), Bitmap.Config.ARGB_8888);
+            b.eraseColor(-1);
+            g.render(b, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            g.close();
+            int in = 0, total = 0;
+            for (int y = 0; y < b.getHeight(); y++) {
+                for (int x = 0; x < b.getWidth(); x++) {
+                    if ((b.getPixel(x, y) & 255) > 100) continue;
+                    total++;
+                    float u = (x + .5f) / b.getWidth(), v = (y + .5f) / b.getHeight();
+                    int n = t.nearest(u, v, (float) b.getHeight() / b.getWidth(), 0.002f);
+                    if (n >= 0) in++;
+                }
+            }
+            assertTrue("giro " + i * 90 + ": " + in + " de " + total, total > 100 && in > total * 0.97);
+        }
+        tx.close();
+        op.renderer.close();
+    }
+
+    @Test
+    public void a4_escaneado() throws Exception {
+        PdfDocument d = new PdfDocument();
+        PdfDocument.Page g = d.startPage(new PdfDocument.PageInfo.Builder(595, 842, 1).create());
+        g.getCanvas().drawColor(0xFFCCDDEE);
+        d.finishPage(g);
+        File f = new File(app.getFilesDir(), "foto.pdf");
+        try (OutputStream os = new FileOutputStream(f)) {
+            d.writeTo(os);
+        }
+        d.close();
+        open(f);
+        PdfPane pane = (PdfPane) get(act, "pdfPane");
+        int[] o = at(pane);
+        hold(o[0] + 400, o[1] + 500, 0, 0, null);
+        assertFalse(pane.hasText());
+        shot("copiar_6_escaneado");
+    }
+
     // ---------------------------------------------------------------- Word
 
     @Test

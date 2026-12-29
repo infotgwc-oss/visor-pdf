@@ -34,7 +34,8 @@ final class TouchNav {
 
         void onDoubleTap(float x, float y);
 
-        void onLongPress(float x, float y);
+        /** true si la pulsación agarra algo: el dedo sigue mandando con onGrabMove. */
+        boolean onLongPress(float x, float y);
 
         /** Si es false, cada toque se atiende al instante, sin esperar un posible doble toque. */
         boolean wantsDoubleTap(float x, float y);
@@ -88,7 +89,7 @@ final class TouchNav {
         public void run() {
             if (state != WAIT) return;
             state = DONE;
-            host.onLongPress(downX, downY);
+            if (host.onLongPress(downX, downY)) state = GRAB;
         }
     };
 

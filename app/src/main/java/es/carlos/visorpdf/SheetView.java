@@ -566,12 +566,13 @@ final class SheetView extends View implements TouchNav.Host {
     }
 
     @Override
-    public void onLongPress(float x, float y) {
+    public boolean onLongPress(float x, float y) {
         if (x > headW() && y > headH()) {
             select(rowAt(y), colAt(x));
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
             if (listener != null) listener.onEditCell();
         }
+        return false;
     }
 
     @Override

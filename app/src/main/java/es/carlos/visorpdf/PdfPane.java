@@ -50,6 +50,11 @@ public class PdfPane extends FrameLayout {
 
         /** Toque sobre la página mientras se lee (sin herramientas ni nada seleccionado). */
         void onPaneTap();
+
+        /** Texto elegido en el PDF: se copia, o se envía a otra app. */
+        void onPaneText(String text, boolean send);
+
+        void onPaneInfo(String msg);
     }
 
     /** Resultado de abrir un PDF (se hace fuera del hilo principal). */
@@ -191,7 +196,9 @@ public class PdfPane extends FrameLayout {
             renderer = o.renderer;
         }
         aspect = o.aspect;
+        text = new PdfText(getContext(), o.file);
         start();
+        canvasView.onSettled();
     }
 
     void showImage(Bitmap b) {
@@ -216,6 +223,13 @@ public class PdfPane extends FrameLayout {
     private void reset() {
         docToken++;
         patchToken++;
+        clearText();
+        final PdfText oldText = text;
+        text = null;
+        texts.evictAll();
+        textPending.clear();
+        waitPress = null;
+        if (oldText != null) textEx.execute(oldText::close);
         nav.cancelAll();
         synchronized (lock) {
             try {
@@ -256,7 +270,100 @@ public class PdfPane extends FrameLayout {
     void destroy() {
         reset();
         ex.shutdownNow();
+        textEx.shutdown();
     }
+
+    // ------------------------------------------------------------------ texto del PDF
+
+    private final ExecutorService textEx = Executors.newSingleThreadExecutor();
+    private PdfText text;
+    private final LruCache<Integer, PdfText.Page> texts = new LruCache<>(40);
+    private final Set<Integer> textPending = new HashSet<>();
+    private float[] waitPress; // pulsación larga hecha antes de tener el texto de la página
+    // elección: de (página, letra) a (página, letra), las dos incluidas
+    private long selA = -1, selB = -1, pivA, pivB;
+    private android.view.ActionMode menu;
+
+    private static long pos(int page, int i) {
+        return (long) page << 32 | i;
+    }
+
+    private void requestText(final int p) {
+        if (text == null || p < 0 || p >= aspect.length || texts.get(p) != null || !textPending.add(p)) return;
+        final PdfText src = text;
+        final int token = docToken;
+        textEx.execute(() -> {
+            if (token != docToken) return;
+            PdfText.Page got;
+            try {
+                got = src.read(p);
+            } catch (Throwable t) {
+                got = new PdfText.Page(); // sin texto que copiar
+            }
+            final PdfText.Page g = got;
+            main.post(() -> {
+                if (token != docToken) return;
+                textPending.remove(p);
+                texts.put(p, g);
+                if (waitPress != null && (int) waitPress[0] == p) {
+                    float[] w = waitPress;
+                    waitPress = null;
+                    if (canvasView.pickWord(p, w[1], w[2])) canvasView.showMenu();
+                }
+                if (hasText()) canvasView.invalidate();
+            });
+        });
+    }
+
+    boolean hasText() {
+        return selA >= 0;
+    }
+
+    void clearText() {
+        if (menu != null) menu.finish();
+        menu = null;
+        if (selA < 0) return;
+        selA = selB = -1;
+        canvasView.invalidate();
+    }
+
+    /** Copia o envía el texto elegido. */
+    private void takeSelection(boolean send) {
+        if (hasText()) take(selA, selB, send);
+    }
+
+    /** Copia páginas enteras, de la a a la b. */
+    void copyPages(int a, int b) {
+        take(pos(a, 0), pos(b, Integer.MAX_VALUE), false);
+    }
+
+    private void take(final long a, final long b, final boolean send) {
+        if (text == null) return;
+        final PdfText src = text;
+        final int token = docToken, p0 = (int) (a >> 32), p1 = (int) (b >> 32);
+        textEx.execute(() -> {
+            StringBuilder s = new StringBuilder();
+            for (int p = p0; p <= p1 && token == docToken; p++) {
+                try {
+                    PdfText.Page t = texts.get(p);
+                    if (t == null) t = src.read(p);
+                    String part = t.slice(p == p0 ? (int) a : 0, p == p1 ? Math.min((int) b, t.text.length() - 1)
+                            : t.text.length() - 1);
+                    if (!part.isEmpty()) s.append(s.length() > 0 ? "\n" : "").append(part);
+                } catch (Throwable ignored) {
+                }
+            }
+            main.post(() -> {
+                if (token != docToken || listener == null) return;
+                clearText();
+                if (s.length() == 0) listener.onPaneInfo(NO_TEXT);
+                else listener.onPaneText(s.toString(), send);
+            });
+        });
+    }
+
+    private static final String NO_TEXT =
+            "Aquí no hay texto que copiar: la página es una foto o un escaneo";
 
     // ------------------------------------------------------------------ geometría
 
@@ -592,6 +699,7 @@ public class PdfPane extends FrameLayout {
     }
 
     void setTool(int t) {
+        clearText();
         boolean wasCrop = tool == TOOL_CROP;
         tool = t;
         selected = null;
@@ -622,7 +730,10 @@ public class PdfPane extends FrameLayout {
     void select(Annot a) {
         if (selected == a) return;
         selected = a;
-        if (a != null) tool = TOOL_NONE;
+        if (a != null) {
+            tool = TOOL_NONE;
+            clearText();
+        }
         canvasView.invalidate();
         fireChanged();
     }
@@ -754,7 +865,7 @@ public class PdfPane extends FrameLayout {
         private final Paint rub = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dst = new RectF();
 
-        private static final int G_INK = 1, G_RECT = 2, G_MOVE = 3, G_ERASE = 4, G_CROP = 5;
+        private static final int G_INK = 1, G_RECT = 2, G_MOVE = 3, G_ERASE = 4, G_CROP = 5, G_TEXT = 6;
         private int gesture, gPage;
         private Annot draft, before;
         private float gx, gy;
@@ -844,6 +955,7 @@ public class PdfPane extends FrameLayout {
                     c.drawRect(bb, selPaint);
                 }
             }
+            if (hasText()) drawText(c);
             if (image == null && !nav.isPinching()) {
                 requestPage(b + 1);
                 requestPage(a - 1);
@@ -935,6 +1047,7 @@ public class PdfPane extends FrameLayout {
             gesture = 0;
             draft = null;
             float u = (x - offX) / pageW(), v = (y - pageTop(gPage)) / pageH(gPage);
+            if (hasText() && grabHandle(x, y)) return true;
             if (tool == TOOL_INK) {
                 draft = new Annot(Annot.INK);
                 draft.page = gPage;
@@ -978,6 +1091,14 @@ public class PdfPane extends FrameLayout {
 
         @Override
         public void onGrabMove(float x, float y) {
+            if (gesture == G_TEXT) {
+                gx = x;
+                gy = y;
+                extend();
+                removeCallbacks(edge);
+                postOnAnimation(edge);
+                return;
+            }
             float w = pageW(), h = pageH(gPage);
             float u = clamp((x - offX) / w, 0f, 1f), v = clamp((y - pageTop(gPage)) / h, 0f, 1f);
             float du = (x - gx) / w, dv = (y - gy) / h;
@@ -1026,6 +1147,13 @@ public class PdfPane extends FrameLayout {
             int g = gesture;
             draft = null;
             gesture = 0;
+            if (g == G_TEXT) {
+                removeCallbacks(edge);
+                magnify(false);
+                showMenu();
+                onSettled();
+                return;
+            }
             float w = pageW(), h = aspect.length == 0 ? 1 : pageH(gPage);
             if (g == G_MOVE && selected != null) {
                 final Annot s = selected, b = before, after = s.copy();
@@ -1116,6 +1244,11 @@ public class PdfPane extends FrameLayout {
         @Override
         public void onTap(float x, float y) {
             if (aspect.length == 0 || tool != TOOL_NONE) return;
+            if (hasText()) {
+                if (onSelection(x, y)) showMenu();
+                else clearText();
+                return;
+            }
             Annot hit = hitTest(pageAt(y), x, y);
             if (hit != null) select(hit);
             else if (selected != null) select(null);
@@ -1130,12 +1263,230 @@ public class PdfPane extends FrameLayout {
         }
 
         @Override
-        public void onLongPress(float x, float y) {
+        public boolean onLongPress(float x, float y) {
+            if (text == null || image != null || tool != TOOL_NONE || aspect.length == 0) return false;
+            int p = pageAt(y);
+            if (hitTest(p, x, y) != null) return false;
+            float u = (x - offX) / pageW(), v = (y - pageTop(p)) / pageH(p);
+            if (texts.get(p) == null) {
+                waitPress = new float[]{p, u, v};
+                requestText(p);
+                return false;
+            }
+            if (!pickWord(p, u, v)) return false;
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            grabDX = grabDY = 0;
+            gx = x;
+            gy = y;
+            gesture = G_TEXT;
+            return true;
+        }
+
+        // -------------------------------------------------------------- elegir texto
+
+        private float grabDX, grabDY; // del dedo a la letra que se arrastra
+        private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private Object lens;
+
+        private final Runnable edge = new Runnable() {
+            @Override
+            public void run() {
+                if (gesture != G_TEXT) return;
+                float m = 56 * density, d = gy < m ? m - gy : gy > viewH - m ? viewH - m - gy : 0;
+                if (d == 0) return;
+                onPan(0, clamp(d / 4f, -14 * density, 14 * density));
+                extend();
+                postOnAnimation(this);
+            }
+        };
+
+        /** Elige la palabra que hay en ese punto de la página. */
+        boolean pickWord(int p, float u, float v) {
+            PdfText.Page t = texts.get(p);
+            if (t == null) return false;
+            int i = t.nearest(u, v, aspect[p], 22 * density / pageW());
+            if (i < 0) {
+                if (t.empty() && listener != null) listener.onPaneInfo(NO_TEXT);
+                return false;
+            }
+            if (selected != null) select(null);
+            if (menu != null) menu.finish();
+            int[] w = t.word(i);
+            selA = pivA = pos(p, w[0]);
+            selB = pivB = pos(p, w[1]);
+            invalidate();
+            return true;
+        }
+
+        /** Lleva el extremo que se arrastra hasta la letra más cercana al dedo. */
+        private void extend() {
+            float x = gx + grabDX, y = gy + grabDY;
+            int p = pageAt(y);
+            PdfText.Page t = texts.get(p);
+            if (t == null) {
+                requestText(p);
+                return;
+            }
+            int i = t.nearest((x - offX) / pageW(), (y - pageTop(p)) / pageH(p), aspect[p], 0);
+            if (i < 0) return;
+            long q = pos(p, i), a = Math.min(q, pivA), b = Math.max(q, pivB);
+            if (a != selA || b != selB) {
+                selA = a;
+                selB = b;
+                if (android.os.Build.VERSION.SDK_INT >= 27) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.TEXT_HANDLE_MOVE);
+                }
+            }
+            invalidate();
+            magnify(true);
+        }
+
+        private void magnify(boolean on) {
+            if (android.os.Build.VERSION.SDK_INT < 28) return;
+            android.widget.Magnifier m = (android.widget.Magnifier) lens;
+            if (on) {
+                if (m == null) lens = m = new android.widget.Magnifier(this);
+                m.show(clamp(gx + grabDX, 0, viewW), clamp(gy + grabDY, 0, viewH));
+            } else if (m != null) {
+                m.dismiss();
+                lens = null;
+            }
+        }
+
+        /** Rectángulo en pantalla de una letra; null si su página aún no está leída. */
+        private RectF charBox(long q) {
+            int p = (int) (q >> 32), i = (int) q;
+            PdfText.Page t = p < aspect.length ? texts.get(p) : null;
+            if (t == null || !t.has(i)) return null;
+            float w = pageW(), h = pageH(p), top = pageTop(p);
+            return new RectF(offX + t.box[i * 4] * w, top + t.box[i * 4 + 1] * h,
+                    offX + t.box[i * 4 + 2] * w, top + t.box[i * 4 + 3] * h);
+        }
+
+        /** Zonas elegidas a la vista, una por renglón. */
+        private List<RectF> selection() {
+            List<RectF> out = new ArrayList<>();
+            int p0 = (int) (selA >> 32), p1 = (int) (selB >> 32);
+            for (int p = Math.max(p0, pageAt(0)); p <= Math.min(p1, pageAt(viewH)); p++) {
+                PdfText.Page t = texts.get(p);
+                if (t == null) {
+                    requestText(p);
+                    continue;
+                }
+                int a = p == p0 ? (int) selA : 0, b = p == p1 ? (int) selB : t.text.length() - 1;
+                RectF r = null;
+                int line = -1;
+                for (int i = a; i <= b; i++) {
+                    if (!t.has(i)) continue;
+                    RectF q = charBox(pos(p, i));
+                    if (r == null || t.line[i] != line) {
+                        out.add(r = q);
+                        line = t.line[i];
+                    } else {
+                        r.union(q);
+                    }
+                }
+            }
+            return out;
+        }
+
+        private void drawText(Canvas c) {
+            mark.setColor(Color.argb(80, 41, 121, 255));
+            for (RectF r : selection()) c.drawRect(r, mark);
+            mark.setColor(Color.rgb(41, 121, 255));
+            float k = 10 * density;
+            RectF a = charBox(selA), b = charBox(selB);
+            if (a != null) {
+                c.drawRect(a.left - density, a.top, a.left + density, a.bottom + k, mark);
+                c.drawCircle(a.left, a.bottom + k, k, mark);
+            }
+            if (b != null) {
+                c.drawRect(b.right - density, b.top, b.right + density, b.bottom + k, mark);
+                c.drawCircle(b.right, b.bottom + k, k, mark);
+            }
+        }
+
+        private boolean grabHandle(float x, float y) {
+            RectF a = charBox(selA), b = charBox(selB);
+            float k = 10 * density, max = 30 * density;
+            float da = a == null ? 1e9f : (float) Math.hypot(x - a.left, y - a.bottom - k);
+            float db = b == null ? 1e9f : (float) Math.hypot(x - b.right, y - b.bottom - k);
+            if (Math.min(da, db) > max) return false;
+            boolean end = db <= da;
+            RectF r = end ? b : a;
+            pivA = pivB = end ? selA : selB;
+            grabDX = (end ? r.right - density : r.left + density) - x;
+            grabDY = r.centerY() - y;
+            gx = x;
+            gy = y;
+            gesture = G_TEXT;
+            if (menu != null) menu.finish();
+            return true;
+        }
+
+        private boolean onSelection(float x, float y) {
+            for (RectF r : selection()) {
+                if (x > r.left - 8 * density && x < r.right + 8 * density
+                        && y > r.top - 8 * density && y < r.bottom + 8 * density) return true;
+            }
+            return false;
+        }
+
+        void showMenu() {
+            if (!hasText()) return;
+            if (menu != null) menu.finish();
+            menu = startActionMode(new android.view.ActionMode.Callback2() {
+                @Override
+                public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu l) {
+                    l.add(0, 1, 0, "Copiar");
+                    l.add(0, 2, 1, "Toda la página");
+                    l.add(0, 3, 2, "Enviar");
+                    return true;
+                }
+
+                @Override
+                public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu l) {
+                    return false;
+                }
+
+                @Override
+                public boolean onActionItemClicked(android.view.ActionMode m, android.view.MenuItem i) {
+                    if (i.getItemId() == 2) {
+                        int p = (int) (selB >> 32);
+                        PdfText.Page t = texts.get(p);
+                        if (t == null || t.empty()) return true;
+                        selA = pos(p, t.first());
+                        selB = pos(p, t.last());
+                        PageCanvas.this.invalidate();
+                        m.invalidateContentRect();
+                    } else {
+                        takeSelection(i.getItemId() == 3);
+                    }
+                    return true;
+                }
+
+                @Override
+                public void onDestroyActionMode(android.view.ActionMode m) {
+                    if (menu == m) menu = null;
+                }
+
+                @Override
+                public void onGetContentRect(android.view.ActionMode m, View v, Rect out) {
+                    RectF u = null;
+                    for (RectF r : selection()) {
+                        if (u == null) u = new RectF(r);
+                        else u.union(r);
+                    }
+                    if (u == null) u = new RectF(0, viewH / 2f, viewW, viewH / 2f);
+                    out.set((int) clamp(u.left, 0, viewW), (int) clamp(u.top, 0, viewH),
+                            (int) clamp(u.right, 0, viewW), (int) clamp(u.bottom + 22 * density, 0, viewH));
+                }
+            }, android.view.ActionMode.TYPE_FLOATING);
         }
 
         @Override
         public boolean wantsDoubleTap(float x, float y) {
-            return tool == TOOL_NONE && selected == null && hitTest(pageAt(y), x, y) == null;
+            return tool == TOOL_NONE && selected == null && !hasText() && hitTest(pageAt(y), x, y) == null;
         }
 
         @Override
@@ -1144,6 +1495,8 @@ public class PdfPane extends FrameLayout {
             invalidate();
             removeCallbacks(sharpen);
             postDelayed(sharpen, 60);
+            if (menu != null) menu.invalidateContentRect();
+            if (text != null) for (int p = pageAt(0), z = Math.min(p + 3, pageAt(viewH)); p <= z; p++) requestText(p);
         }
     }
 }

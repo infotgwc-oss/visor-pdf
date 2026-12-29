@@ -341,6 +341,7 @@ public class MainActivity extends Activity {
         } else if (mode == MODE_XLSX) {
             excelBar();
         } else if (mode == MODE_PDF) {
+            bottomBar.addView(barBtn("📋 Copiar", v -> copyMenu()));
             bottomBar.addView(barBtn("✍ Firmar", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -856,7 +857,9 @@ public class MainActivity extends Activity {
 
     /** Atrás, paso a paso: pantalla completa, herramienta, documento, carpeta, inicio. */
     private void goBack() {
-        if (fullscreen) {
+        if (mode == MODE_PDF && pdfPane != null && pdfPane.hasText()) {
+            pdfPane.clearText();
+        } else if (fullscreen) {
             setFullscreen(false);
         } else if (adjustPanel.getVisibility() == View.VISIBLE) {
             closeAdjust();
@@ -926,10 +929,53 @@ public class MainActivity extends Activity {
             public void onPaneTap() {
                 toggleFullscreen();
             }
+
+            @Override
+            public void onPaneText(String text, boolean send) {
+                gotText(text, send);
+            }
+
+            @Override
+            public void onPaneInfo(String msg) {
+                toastLong(msg);
+            }
         });
         pdfPane.setIndicatorClick(v -> askPage());
         frame.addView(pdfPane, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void gotText(String text, boolean send) {
+        try {
+            if (send) {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(i, "Enviar texto"));
+                return;
+            }
+            android.content.ClipboardManager cb =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("Texto del PDF", text));
+            toast("Texto copiado ✔");
+        } catch (RuntimeException e) {
+            toastLong("Es demasiado texto de una vez. Prueba a copiarlo por páginas.");
+        }
+    }
+
+    private void copyMenu() {
+        if (pdfPane == null) return;
+        pdfPane.setTool(PdfPane.TOOL_NONE);
+        final int p = pdfPane.currentPage(), n = pdfPane.pageCount();
+        String[] all = {"Elegir con el dedo", "Copiar la página " + (p + 1), "Copiar todo el documento"};
+        menu("Copiar texto", n > 1 ? all : new String[]{all[0], all[1]}, k -> {
+            if (k == 0) {
+                toastLong("Deja el dedo sobre una palabra y arrastra hasta donde quieras");
+            } else {
+                if (k == 2 && n > 20) toast("Leyendo el documento…");
+                pdfPane.copyPages(k == 1 ? p : 0, k == 1 ? p : n - 1);
+            }
+        });
     }
 
     private void askPage() {
