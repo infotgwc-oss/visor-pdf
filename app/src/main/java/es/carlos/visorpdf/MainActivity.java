@@ -957,7 +957,8 @@ public class MainActivity extends Activity {
             android.content.ClipboardManager cb =
                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cb.setPrimaryClip(android.content.ClipData.newPlainText("Texto del PDF", text));
-            toast("Texto copiado ✔");
+            // desde Android 13 ya avisa el propio sistema
+            if (android.os.Build.VERSION.SDK_INT < 33) toast("Texto copiado ✔");
         } catch (RuntimeException e) {
             toastLong("Es demasiado texto de una vez. Prueba a copiarlo por páginas.");
         }

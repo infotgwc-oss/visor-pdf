@@ -22,6 +22,7 @@ final class PdfText {
         float[] box = new float[1024]; // izquierda, arriba, derecha, abajo; NaN en espacios y saltos añadidos
         int[] line = new int[256];
         private int lines;
+        int tilted;
 
         private void add(char c, float l, float t, float r, float b) {
             int i = text.length();
@@ -116,6 +117,12 @@ final class PdfText {
             PDFBoxResourceLoader.init(ctx);
             doc = PDDocument.load(file);
         }
+        Page out = extract(page, false);
+        // texto tumbado en la página: hay que ordenarlo según su propia dirección
+        return out.tilted * 2 > out.text.length() ? extract(page, true) : out;
+    }
+
+    private Page extract(final int page, boolean sort) throws IOException {
         final Page out = new Page();
         if (page < 0 || page >= doc.getNumberOfPages()) return out;
         final int rot = ((doc.getPage(page).getRotation() % 360) + 360) % 360;
@@ -143,6 +150,7 @@ final class PdfText {
                 out.gap('\n');
             }
         };
+        st.setSortByPosition(sort);
         st.setStartPage(page + 1);
         st.setEndPage(page + 1);
         st.writeText(doc, new Writer() {
@@ -167,6 +175,7 @@ final class PdfText {
         float x = p.getX(), y = p.getY(), gw = p.getWidthDirAdj(), gh = Math.max(1f, p.getHeightDir());
         float up = gh * 1.25f, down = gh * 0.35f;
         int dir = ((Math.round(p.getDir()) - rot) % 360 + 360) % 360;
+        if (dir != 0) out.tilted++;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c < ' ' || c == 0xAD) continue;

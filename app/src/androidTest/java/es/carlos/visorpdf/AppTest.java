@@ -137,9 +137,10 @@ public class AppTest {
 
     private void tapText(String regex) {
         UiObject2 o = dev.wait(Until.findObject(By.text(Pattern.compile(regex, Pattern.DOTALL))), 4000);
-        for (int i = 0; o == null && i < 5; i++) { // la barra de abajo se desliza
+        for (int i = 0; o == null && i < 8; i++) { // la barra de abajo se desliza
             int y = barY();
-            dev.swipe(dev.getDisplayWidth() * 4 / 5, y, dev.getDisplayWidth() / 4, y, 15);
+            int r = dev.getDisplayWidth() * 4 / 5, l = dev.getDisplayWidth() / 4;
+            dev.swipe(i < 3 ? r : l, y, i < 3 ? l : r, y, 15);
             SystemClock.sleep(500);
             o = dev.findObject(By.text(Pattern.compile(regex, Pattern.DOTALL)));
         }
@@ -370,11 +371,13 @@ public class AppTest {
         tapText("Copiar");
         assertTrue(clip(), clip().startsWith("Documento de pr"));
         // página y documento enteros desde el botón
+        if (android.os.Build.VERSION.SDK_INT >= 33) SystemClock.sleep(9000); // el aviso del sistema tapa el botón
         tapText(".*Copiar");
         shot("copiar_4_menu");
         tapText("Copiar la página 1");
         SystemClock.sleep(800);
         assertTrue(clip().contains("página 1") && clip().contains("Línea 40") && !clip().contains("página 2"));
+        if (android.os.Build.VERSION.SDK_INT >= 33) SystemClock.sleep(9000);
         tapText(".*Copiar");
         tapText("Copiar todo el documento");
         SystemClock.sleep(3000);
@@ -401,14 +404,15 @@ public class AppTest {
         com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(app);
         File f = new File(app.getFilesDir(), "girado.pdf");
         com.tom_roush.pdfbox.pdmodel.PDDocument d = new com.tom_roush.pdfbox.pdmodel.PDDocument();
-        for (int rot = 0; rot < 360; rot += 90) {
+        for (int k = 0; k < 8; k++) {
+            int rot = k / 2 * 90, own = k % 2;
             com.tom_roush.pdfbox.pdmodel.PDPage p = new com.tom_roush.pdfbox.pdmodel.PDPage(
                     new com.tom_roush.pdfbox.pdmodel.common.PDRectangle(20, 30, 600, 800));
             p.setRotation(rot);
             d.addPage(p);
             com.tom_roush.pdfbox.pdmodel.PDPageContentStream cs =
                     new com.tom_roush.pdfbox.pdmodel.PDPageContentStream(d, p);
-            for (int own = 0; own < 2; own++) { // tal cual, y derecho para quien lee la página girada
+            { // tal cual, y derecho para quien lee la página girada
                 cs.beginText();
                 cs.setFont(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 20);
                 cs.setTextMatrix(com.tom_roush.pdfbox.util.Matrix.getRotateInstance(
@@ -422,10 +426,10 @@ public class AppTest {
         d.close();
         PdfPane.Opened op = PdfPane.openFile(f);
         PdfText tx = new PdfText(app, f);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 8; i++) {
             PdfText.Page t = tx.read(i);
             String all = t.text.toString();
-            assertTrue(all, all.contains("Hola") && all.contains("Factura"));
+            assertEquals(i % 2 == 0 ? "Hola" : "Factura", all.trim());
             android.graphics.pdf.PdfRenderer.Page g = op.renderer.openPage(i);
             Bitmap b = Bitmap.createBitmap(g.getWidth(), g.getHeight(), Bitmap.Config.ARGB_8888);
             b.eraseColor(-1);
@@ -441,7 +445,7 @@ public class AppTest {
                     if (n >= 0) in++;
                 }
             }
-            assertTrue("giro " + i * 90 + ": " + in + " de " + total, total > 100 && in > total * 0.97);
+            assertTrue("giro " + i / 2 * 90 + "/" + i % 2 + ": " + in + " de " + total, total > 100 && in > total * 0.97);
         }
         tx.close();
         op.renderer.close();
