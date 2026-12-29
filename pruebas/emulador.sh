@@ -21,8 +21,8 @@ sleep 5
 adb logcat -c
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell "cmd locale set-app-locales es.carlos.visorpdf --locales es-ES" || true
-adb shell am instrument -w es.carlos.visorpdf.test/androidx.test.runner.AndroidJUnitRunner | tee salida/pruebas.txt
+adb shell "cmd locale set-app-locales es.carlos.documentos --locales es-ES" || true
+adb shell am instrument -w es.carlos.documentos.test/androidx.test.runner.AndroidJUnitRunner | tee salida/pruebas.txt
 adb logcat -d -s VISOR AndroidRuntime:E > salida/log.txt
 adb pull /sdcard/Download/shots salida/ || true
 grep -q "^OK (" salida/pruebas.txt

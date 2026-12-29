@@ -7,11 +7,12 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId 'es.carlos.visorpdf'
+        // distinto del de las versiones 1 a 13, que iban firmadas con claves que ya no existen
+        applicationId 'es.carlos.documentos'
         minSdk 24
         targetSdk 34
-        versionCode 20
-        versionName '3.0'
+        versionCode 21
+        versionName '3.1'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

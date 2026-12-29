@@ -48,7 +48,7 @@ import java.util.regex.Pattern;
 /** Usa la app como la usaría una persona: gestos con dos dedos, toques y textos. */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 public class AppTest {
-    private static final String PKG = "es.carlos.visorpdf";
+    private static final String PKG = "es.carlos.documentos";
     private Instrumentation in;
     private UiAutomation ui;
     private UiDevice dev;
